@@ -369,7 +369,17 @@ var
     DeleteFile(LynJoinPath(UnitsDir, LowerCase(Unit_) + '.o'));
   end;
 
-  { What earlier compiles left: units of files that are gone, and all but the last few programs }
+  { app_<16 hex digits> }
+  function IsProgram(const Name: AnsiString): Boolean;
+  var
+    N: SizeInt;
+  begin
+    Result := Length(Name) = 20;
+    for N := 5 to Length(Name) do Result := Result and (Name[N] in ['0'..'9', 'a'..'f']);
+  end;
+
+  { What earlier compiles left: units of files that are gone, and all but the last few programs. Only what lynpa made: with
+    "cache": "." the folders gen/ and bin/ are the app's own }
   procedure CleanUp(const Keep: AnsiString);
   var
     SR: TSearchRec;
@@ -382,8 +392,10 @@ var
       repeat
         Known := False;
         for N := 0 to High(Result.Compiled) do Known := Known or SameText(Result.Compiled[N].UnitName + '.pas', SR.Name);
-        if Known then Continue;
+        // (each unit is written after the list of its lines)
+        if Known or not FileExists(LynJoinPath(GenDir, ChangeFileExt(SR.Name, '.lines'))) then Continue;
         DeleteFile(LynJoinPath(GenDir, SR.Name));
+        DeleteFile(LynJoinPath(GenDir, ChangeFileExt(SR.Name, '.lines')));
         Forget(ChangeFileExt(SR.Name, ''));
       until FindNext(SR) <> 0;
     finally
@@ -395,7 +407,7 @@ var
       if FindFirst(LynJoinPath(BinDir, 'app_*'), faAnyFile, SR) = 0 then
       try
         repeat
-          if SR.Name <> Keep then Old.Add(FormatDateTime('yyyymmddhhnnss', SR.TimeStamp) + SR.Name);
+          if (SR.Name <> Keep) and IsProgram(SR.Name) then Old.Add(FormatDateTime('yyyymmddhhnnss', SR.TimeStamp) + SR.Name);
         until FindNext(SR) <> 0;
       finally
         FindClose(SR);

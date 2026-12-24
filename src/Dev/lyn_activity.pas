@@ -127,6 +127,22 @@ begin
   Result.Sort;
 end;
 
+{ The files of studio/mail that Lyn wrote, by their names: <16 digits>-<hex>.json, and with .<hex> behind it while one is
+  written. The cache folder can be one that others use too. }
+function MailFiles(const Dir: AnsiString): TStringList;
+var
+  I, N: Integer;
+  Ours: Boolean;
+begin
+  Result := Files(Dir, '');
+  for I := Result.Count - 1 downto 0 do
+  begin
+    Ours := (Length(Result[I]) > 22) and (Result[I][17] = '-') and (Pos('.json', Result[I]) > 18);
+    for N := 1 to 16 do Ours := Ours and (Result[I][N] in ['0'..'9']);
+    if not Ours then Result.Delete(I);
+  end;
+end;
+
 procedure LynKeepActivity(const CacheDir: AnsiString);
 begin
   GKeepIn := CacheDir;
@@ -245,7 +261,7 @@ begin
   Dir := LynJoinPath(CacheDir, 'studio/mail');
   Oldest := Stamp(DAY);
   Bytes := 0;
-  All := Files(Dir, '');
+  All := MailFiles(Dir);
   try
     for I := All.Count - 1 downto 0 do
     begin
@@ -296,7 +312,7 @@ var
   All: TStringList;
   I: Integer;
 begin
-  All := Files(LynJoinPath(CacheDir, 'studio/mail'), '');
+  All := MailFiles(LynJoinPath(CacheDir, 'studio/mail'));
   try
     for I := 0 to All.Count - 1 do DeleteFile(LynJoinPath(CacheDir, 'studio/mail/' + All[I]));
   finally
