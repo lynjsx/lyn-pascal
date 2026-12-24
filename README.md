@@ -2,6 +2,8 @@
 
 Web pages with state, written in Object Pascal: markup in a Pascal function, handlers beside it, and functions of the server that the page calls like any other. Free Pascal makes one server program of it.
 
+**[Lyn Pascal on lynjsx.com](https://lynjsx.com/pascal)** · [Guides](https://lynjsx.com/pascal/docs) · [Live demos](https://lynjsx.com/pascal/demo)
+
 **Version 0.1.1, incubating: early, not security-reviewed, may change.** It is the Free Pascal port of [Lyn](https://lynjsx.com). What isn't there yet is in [docs/limits.md](docs/limits.md).
 
 ```pascal
