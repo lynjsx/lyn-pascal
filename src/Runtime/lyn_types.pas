@@ -7,6 +7,9 @@ interface
 uses
   SysUtils, Classes, Math;
 
+
+const
+  FD_CLOEXEC = 1; { fcntl: closed in programs that are started. FPC 3.2.2 has no name for it on Linux }
 type
   TLynValKind = (lvNull, lvBool, lvInt, lvFloat, lvStr, lvArr, lvObj, lvRawHtml);
   TStringArray = array of AnsiString;
