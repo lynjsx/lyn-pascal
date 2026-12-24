@@ -4,8 +4,9 @@ uses coop_auth;
 // @Component
 function LoginCard(props: TLynVal): TLynNode;
 var
-  email, password, error, busy: TLynVal;
+  email, password, error, busy, word: TLynVal;
 begin
+  word := CoopDemoWord('coop1234');
   email := state('');
   password := state('');
   error := state('');
@@ -48,30 +49,30 @@ begin
         </div>
       </form>
 
-      {if LynAuthDemoAllowed then <div style="margin-top:18px; border-top:1px solid var(--border); padding-top:14px;">
-        <div class="card-sub" style="font-weight:600;">Quick Demo Accounts (password: <span class="mono">coop1234</span>)</div>
+      {if CoopDemoShown then <div style="margin-top:18px; border-top:1px solid var(--border); padding-top:14px;">
+        <div class="card-sub" style="font-weight:600;">Quick Demo Accounts (password: <span class="mono">{word}</span>)</div>
         <div class="demo-grid">
-          <button type="button" class="demo-btn" onClick={procedure begin email := 'elena@coop.local'; password := 'coop1234'; end}>
+          <button type="button" class="demo-btn" onClick={procedure begin email := 'elena@coop.local'; password := word; end}>
             <span class="demo-name">Elena Santos</span>
             <span class="demo-role">Board Chairperson</span>
           </button>
-          <button type="button" class="demo-btn" onClick={procedure begin email := 'marco@coop.local'; password := 'coop1234'; end}>
+          <button type="button" class="demo-btn" onClick={procedure begin email := 'marco@coop.local'; password := word; end}>
             <span class="demo-name">Marco Reyes</span>
             <span class="demo-role">Employee · Loan Officer</span>
           </button>
-          <button type="button" class="demo-btn" onClick={procedure begin email := 'carla@coop.local'; password := 'coop1234'; end}>
+          <button type="button" class="demo-btn" onClick={procedure begin email := 'carla@coop.local'; password := word; end}>
             <span class="demo-name">Carla Mendoza</span>
             <span class="demo-role">Regular Member</span>
           </button>
-          <button type="button" class="demo-btn" onClick={procedure begin email := 'sofia@coop.local'; password := 'coop1234'; end}>
+          <button type="button" class="demo-btn" onClick={procedure begin email := 'sofia@coop.local'; password := word; end}>
             <span class="demo-name">Sofia Cruz</span>
             <span class="demo-role">Store Clerk & Petty Cash</span>
           </button>
-          <button type="button" class="demo-btn" onClick={procedure begin email := 'david@coop.local'; password := 'coop1234'; end}>
+          <button type="button" class="demo-btn" onClick={procedure begin email := 'david@coop.local'; password := word; end}>
             <span class="demo-name">David Lim</span>
             <span class="demo-role">Board Treasurer & Accountant</span>
           </button>
-          <button type="button" class="demo-btn" onClick={procedure begin email := 'ramon@coop.local'; password := 'coop1234'; end}>
+          <button type="button" class="demo-btn" onClick={procedure begin email := 'ramon@coop.local'; password := word; end}>
             <span class="demo-name">Ramon Torres</span>
             <span class="demo-role">Board Director</span>
           </button>

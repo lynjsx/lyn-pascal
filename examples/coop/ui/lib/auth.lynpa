@@ -1,6 +1,34 @@
 // @Unit('coop_auth')
 uses coop_store;
 
+{ A public demo sets DEMO_LOGIN=on: then anybody may take an account of the example, in production too. The password is
+  DEMO_PASSWORD there. Without DEMO_LOGIN the accounts are only shown while developing, on this computer }
+function CoopDemoOpen: Boolean;
+begin
+  Result := LynEnv('DEMO_LOGIN', '') = 'on';
+end;
+
+function CoopDemoShown: Boolean;
+begin
+  Result := LynAuthDemoAllowed or CoopDemoOpen;
+end;
+
+function CoopDemoWord(const Known: AnsiString): AnsiString;
+begin
+  Result := '';
+  if LynAuthDemoAllowed then Result := Known
+  else if CoopDemoOpen then Result := LynEnv('DEMO_PASSWORD', '');
+end;
+
+{ Without a password }
+function CoopTakeDemo(const U: TLynVal): Boolean;
+begin
+  Result := LynAuthDemo(U);
+  if Result or not CoopDemoOpen then Exit;
+  LynAuthLogin(U);
+  Result := True;
+end;
+
 function CoopMemberRoleName(const M: TLynVal): AnsiString;
 begin
   if M.IsNull then Exit('guest');
@@ -14,7 +42,7 @@ begin
   Result := 'member';
 end;
 
-{ Demo: without a password, which only works while developing }
+{ Demo: without a password }
 procedure CoopBindMemberSession(const M: TLynVal; Demo: Boolean);
 var
   AuthObj: TLynVal;
@@ -27,7 +55,7 @@ begin
     LynStr('role'), LynStr(CoopMemberRoleName(M))
   ]);
   if not Demo then LynAuthLogin(AuthObj)
-  else if not LynAuthDemo(AuthObj) then LynThrow(403, 'Without a password this works only while developing, on this computer.');
+  else if not CoopTakeDemo(AuthObj) then LynThrow(403, 'Without a password this works only while developing, on this computer.');
 end;
 
 { The member as the table has it now, not as it was at sign-in }
@@ -141,7 +169,7 @@ function coopSwitchDemo(const Email: AnsiString): TLynVal;
 var
   Res, M: TLynVal;
 begin
-  if not LynAuthDemoAllowed then LynThrow(403, 'Without a password this works only while developing, on this computer.');
+  if not CoopDemoShown then LynThrow(403, 'Without a password this works only while developing, on this computer.');
   Res := CoopQuickDemoLogin(Email);
   if Res.GetBool('ok') then
   begin

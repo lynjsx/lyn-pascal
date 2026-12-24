@@ -9,7 +9,7 @@ var
 begin
   user := CurrentUser;
   accounts := LynArr;
-  if LynAuthDemoAllowed then accounts := DemoUsers;
+  if KanbanDemoShown then accounts := DemoUsers;
   projects := ListProjects;
   curPath := LynPagePath;
   isLogin := curPath = '/login';

@@ -51,6 +51,7 @@ Also from `.env` in the app's folder; what is set outside goes first. `LynEnv('N
 | `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH`, `LYN_ADMIN_USER`, `LYN_ADMIN_EMAIL` | the account of [Lyn Admin](admin.md) |
 | `LYN_ADMIN_HOSTS`, `LYN_STUDIO_HOSTS` | names, with commas, by which this computer may be called while developing, such as `shop.test`: [Lyn Admin](admin.md) and [Lyn Studio](studio.md#who-can-open-it) then answer to them as to `localhost` |
 | `DEMO_PASSWORD` | the password of an example's accounts in production |
+| `DEMO_LOGIN` | `on`: an example is a public demo, whose sign-in page shows its accounts and their password in production too |
 | `LYN_SMTP_URL`, `LYN_SMTP_USER`, `LYN_SMTP_PASSWORD` | [Mail](mail.md) |
 | `TRUSTED_PROXIES` | addresses of the web servers in front of the app, with commas: `127.0.0.1,10.0.0.0/8` |
 | `LYN_CORS_ORIGINS` | other sites that may call this one, with commas: `https://app.example.com` |
