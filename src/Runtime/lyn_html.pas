@@ -434,7 +434,7 @@ begin
   // A spreadsheet runs a cell that starts like a formula, also after blanks. A number like -5 stays one
   I := 1;
   while (I <= Length(T)) and (T[I] in [' ', #9, #13, #10, #0]) do Inc(I);
-  if (I <= Length(T)) and ((T[I] in ['=', '+', '-', '@']) or (Copy(T, I, 3) = #$EF#$BC#$9D)) and not ((I = 1) and TryStrToFloat(T, D)) or ((Length(T) > 0) and (T[1] in [#9, #13])) then
+  if (I <= Length(T)) and ((T[I] in ['=', '+', '-', '@']) or (Copy(T, I, 3) = #$EF#$BC#$9D)) and not ((I = 1) and LynTryStrToFloat(T, D)) or ((Length(T) > 0) and (T[1] in [#9, #13])) then
     T := '''' + T;
   if (Pos(',', T) > 0) or (Pos('"', T) > 0) or (Pos(#10, T) > 0) or (Pos(#13, T) > 0) then
     Result := '"' + StringReplace(T, '"', '""', [rfReplaceAll]) + '"'

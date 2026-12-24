@@ -44,7 +44,7 @@ end;
 
 ## Start
 
-You need Free Pascal 3.2.4. It has been tested on macOS; Linux should work, but hasn't been tried yet.
+You need Free Pascal 3.2.2 or 3.2.4. It is tested on macOS and on Linux.
 
 ```bash
 make

@@ -33,6 +33,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: make
       - run: make check-demos
-      - run: make test
+      # -k: all suites, also after one that fails
+      - run: make -k test
       # What is in runtime/dist is what runtime/ makes
       - run: make runtime && git diff --exit-code runtime/dist

@@ -7,6 +7,9 @@ interface
 uses
   SysUtils, Classes, Math;
 
+
+const
+  FD_CLOEXEC = 1; { fcntl: closed in programs that are started. FPC 3.2.2 has no name for it on Linux }
 type
   TLynValKind = (lvNull, lvBool, lvInt, lvFloat, lvStr, lvArr, lvObj, lvRawHtml);
   TStringArray = array of AnsiString;
@@ -191,6 +194,8 @@ const
 function LynFloatToStr(F: Double): AnsiString;
 { Reads a decimal number and nothing else: no '$ff', no '0x10', no text after it }
 function LynTryStrToNum(const S: AnsiString; out F: Double; out N: Int64; out IsInt: Boolean): Boolean;
+{ TryStrToFloat, but one that is too large is no number on every system (FPC raises EOverflow for it on Linux) }
+function LynTryStrToFloat(const S: AnsiString; out F: Double): Boolean;
 { S with every byte that isn't part of valid UTF-8 replaced by U+FFFD, as browsers do }
 function LynUtf8Char(C: LongWord): AnsiString;
 function LynValidUtf8(const S: AnsiString): AnsiString;
@@ -1509,6 +1514,23 @@ end;
 
 { Numbers and text }
 
+function c_strtod(S: PAnsiChar; Rest: PPAnsiChar): Double; cdecl; external 'c' name 'strtod';
+
+{ The Double nearest to a decimal number, as in JavaScript; infinite when it is too large. (Val goes through Extended where
+  there is one: on Linux it rounded twice, and raised for 1e999.) S has been looked at: strtod reads more than numbers }
+function Nearest(const S: AnsiString): Double;
+var
+  Was: TFPUExceptionMask;
+begin
+  Was := SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  try
+    Result := c_strtod(PAnsiChar(S), nil);
+    ClearExceptions(False);
+  finally
+    SetExceptionMask(Was);
+  end;
+end;
+
 function LynTryStrToNum(const S: AnsiString; out F: Double; out N: Int64; out IsInt: Boolean): Boolean;
 var
   T: AnsiString;
@@ -1553,16 +1575,23 @@ begin
     N := 0;
     IsInt := False; // larger than Int64
   end;
-  Val(T, F, Code);
-  Result := (Code = 0) and not IsNan(F) and not IsInfinite(F);
+  F := Nearest(T);
+  Result := not IsNan(F) and not IsInfinite(F);
+  if not Result then F := 0;
+end;
+
+function LynTryStrToFloat(const S: AnsiString; out F: Double): Boolean;
+var
+  N: Int64;
+  IsInt: Boolean;
+begin
+  Result := LynTryStrToNum(S, F, N, IsInt);
 end;
 
 function LynFloatToStr(F: Double): AnsiString;
 var
   Raw, Digits: AnsiString;
-  First, Prec, Code: Integer;
-  Exp10, E: Integer;
-  Back: Double;
+  First, Prec, Exp10, E: Integer;
   Neg: Boolean;
 begin
   if IsNan(F) or IsInfinite(F) then Exit('');
@@ -1576,13 +1605,22 @@ begin
   begin
     System.Str(F: Prec + 8, Raw);
     Raw := Trim(Raw);
-    Val(Raw, Back, Code);
-    if (Code = 0) and (Back = F) then Break;
+    if Nearest(Raw) = F then Break;
   end;
   E := Pos('E', Raw);
   Exp10 := StrToInt(Copy(Raw, E + 1, 10));
   Digits := Raw[1] + Copy(Raw, 3, E - 3);
   while (Length(Digits) > 1) and (Digits[Length(Digits)] = '0') do SetLength(Digits, Length(Digits) - 1);
+  // Str gives two digits at least, and for the very smallest one is enough
+  if (First = 0) and (Length(Digits) = 2) then
+  begin
+    E := (StrToInt(Digits) + 5) div 10; // 10 for 9.9
+    if Nearest(IntToStr(E) + 'e' + IntToStr(Exp10)) = F then
+    begin
+      Digits := Copy(IntToStr(E), 1, 1);
+      Inc(Exp10, Ord(E = 10));
+    end;
+  end;
   if (Exp10 >= 21) or (Exp10 < -6) then
   begin
     Result := Digits[1];
@@ -1825,9 +1863,8 @@ end;
 
 function LynArgFloat(const V: TLynVal; const Name: AnsiString): Double;
 var
-  I: SizeInt;
-  S: AnsiString;
-  Code: Integer;
+  N: Int64;
+  IsInt: Boolean;
 begin
   Result := 0;
   case V.Kind of
@@ -1835,13 +1872,7 @@ begin
     lvInt: Result := V.IVal;
     lvFloat: Result := V.FVal;
     lvStr:
-      begin
-        S := Trim(V.SVal);
-        Code := Ord(S = '');
-        for I := 1 to Length(S) do if not (S[I] in ['0'..'9', '.', '-', '+', 'e', 'E']) then Code := I;
-        if Code = 0 then Val(S, Result, Code);
-        if (Code <> 0) or (Abs(Result) > 1e300) then raise ELynRpcError.Create(422, Name + ' must be a number');
-      end;
+      if not LynTryStrToNum(V.SVal, Result, N, IsInt) or (Abs(Result) > 1e300) then raise ELynRpcError.Create(422, Name + ' must be a number');
   else
     raise ELynRpcError.Create(422, Name + ' must be a number');
   end;

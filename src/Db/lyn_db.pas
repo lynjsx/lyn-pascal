@@ -1403,7 +1403,6 @@ var
   S: AnsiString;
   N: Int64;
   F: Double;
-  FS: TFormatSettings;
 begin
   S := Text;
   if Kind <> 'string' then S := Trim(S);
@@ -1420,10 +1419,7 @@ begin
   end
   else if Kind = 'float' then
   begin
-    FS := DefaultFormatSettings;
-    FS.DecimalSeparator := '.';
-    FS.ThousandSeparator := #0;
-    if not TryStrToFloat(S, F, FS) or IsNan(F) or IsInfinite(F) then LynThrow(422, Title + ' has to be a number');
+    if not LynTryStrToFloat(S, F) or IsNan(F) or IsInfinite(F) then LynThrow(422, Title + ' has to be a number');
     Row[Column] := LynFloat(F);
   end
   else if Kind = 'bool' then Row[Column] := LynBool((LowerCase(S) = 'true') or (S = '1') or (LowerCase(S) = 'yes'))

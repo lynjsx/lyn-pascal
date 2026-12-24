@@ -6,7 +6,7 @@ It is version 0.1.0 and **incubating: early, not security-reviewed, may change**
 
 ## What you need
 
-- Free Pascal 3.2.4 (`fpc -iV`); 3.2.2 should do, but hasn't been tried
+- Free Pascal 3.2.2 or 3.2.4 (`fpc -iV`)
 - SQLite and libcurl as shared libraries. macOS has both; on Ubuntu: `apt install fpc libsqlite3-0 libcurl4`
 - Node.js 20 or later only for the tests of Lyn Pascal itself (`make test`) and for `make runtime`. Your app doesn't need it.
 

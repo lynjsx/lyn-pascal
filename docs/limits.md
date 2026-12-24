@@ -17,7 +17,7 @@ Lyn Pascal is version 0.1.0 and **incubating: early, not security-reviewed, may 
 - **Tests that load a whole app** into a Pascal program
 - **Windows**
 
-So far it has been built and tested on macOS (Apple silicon) with Free Pascal 3.2.4 only. It is written for Linux and for Free Pascal 3.2.2 too, but nobody has tried that yet.
+It is built and tested on macOS (Apple silicon) with Free Pascal 3.2.4 and on Linux (Ubuntu 24.04, x86-64) with Free Pascal 3.2.2.
 
 ## The server
 

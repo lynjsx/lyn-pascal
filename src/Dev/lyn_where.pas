@@ -87,7 +87,8 @@ begin
   //   $0000000000401234  NAME,  line 12 of unit.pas
   for I := 0 to High(Addresses) do
   begin
-    S := BackTraceStrFunc(Addresses[I]);
+    // (the first one is where the statement begins, and one byte before it is the line above)
+    S := BackTraceStrFunc(Addresses[I] + Ord(I = 0));
     A := Pos('line ', S);
     B := Pos(' of ', S);
     if (A > 0) and (B > A) then Result[I] := ExtractFileName(Trim(Copy(S, B + 4, Length(S)))) + ':' + Trim(Copy(S, A + 5, B - A - 5));
