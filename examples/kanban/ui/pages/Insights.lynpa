@@ -1,4 +1,4 @@
-uses kanban_actions;
+uses kanban_actions, kanban_size_check;
 
 // @Page('/insights')
 function Insights(props: TLynVal): TLynNode;
@@ -223,6 +223,7 @@ begin
           }
         </section>
       </div>
+      <SizeCheck />
     </div>
   );
 end;

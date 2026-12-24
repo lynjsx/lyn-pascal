@@ -1,0 +1,36 @@
+// @Unit('kanban_size_check')
+
+// What the planning rules say about a task of this size
+// @Rpc
+// @Public
+function check_task_size(points: Integer): AnsiString;
+begin
+  if points >= 8 then Result := 'Split this task' else Result := 'Fits in one sprint';
+end;
+
+// Asks the server with check_task_size and shows the answer: the if follows the state in the browser
+// @Component
+function SizeCheck(props: TLynVal): TLynNode;
+var
+  points, answer: TLynVal;
+begin
+  points := state(1);
+  answer := state('');
+
+  Result := (
+    <div class="panel" style="margin-top:16px">
+      {if answer <> '' then
+        <div>
+          <strong>{answer}</strong>
+          {' '}<button type="button" class="btn btn-sm" onClick={procedure begin answer := ''; end}>Change</button>
+        </div>
+      else
+        <div>
+          <strong>Task size:</strong> {points} points
+          {' '}<button type="button" class="btn btn-sm" disabled={points <= 1} onClick={procedure begin points := points - 1; end}>Less</button>
+          {' '}<button type="button" class="btn btn-sm" onClick={procedure begin points := points + 1; end}>More</button>
+          {' '}<button type="button" class="btn btn-sm btn-primary" onClick={procedure begin answer := check_task_size(points); end}>Check the size</button>
+        </div>}
+    </div>
+  );
+end;

@@ -77,6 +77,18 @@ if (wanted('kanban')) {
   await p.until(() => p.find('.drawer-panel'), 'the drawer of a card');
   same(p.errors, [], 'kanban: no error');
   p.close();
+  const n = await open(s, '/insights', { jar });
+  // The component that every language's Kanban has: a server function, and an if that follows its answer
+  const press = t => n.click(n.all('button').find(b => b.textContent.trim() === t));
+  await press('More');
+  await press('Check the size');
+  await n.until(() => n.text('main').includes('Fits in one sprint') && !n.text('main').includes('Task size:'), 'the answer in place of the form');
+  await press('Change');
+  for (let i = 0; i < 6; i++) await press('More');
+  await press('Check the size');
+  await n.until(() => n.text('main').includes('Split this task'), 'another answer for 8 points');
+  same(n.errors, [], 'kanban: the size of a task');
+  n.close();
   await panels(s, 5);
   await s.stop();
   s = await start('kanban', { env: PRODUCTION });
