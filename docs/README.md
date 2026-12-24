@@ -5,6 +5,7 @@ Version 0.1.1, **incubating: early, not security-reviewed, may change**. [Limits
 ## The app
 
 - [Getting started](getting-started.md)
+- [New versions](upgrading.md)
 - [Project structure](project-structure.md): folders, `lyn.json`, file extensions
 - [Components and state](components.md)
 - [Pages](pages.md): addresses, layouts, going from page to page

@@ -15,6 +15,8 @@ uses
 function LynHandleRequest(const Req: TLynRequest): TLynResponse;
 { Until SIGTERM or SIGINT }
 procedure LynServeTcp(const Host: AnsiString; Port: Word);
+{ A socket that listens there; raises when somebody else does }
+function LynListenOn(const Host: AnsiString; Port: Word): cint;
 { The main program of every app. Root '': the folder of the program itself (lynpa build).
   Commands: serve (also without a name) [--host H] [--port P], migrate, migrate:rollback [N], migrate:status,
   queue:work [--once], schedule:run, schedule:work, --oneshot METHOD PATH; schedule:task ID FILE is Studio's Run now }
@@ -841,7 +843,7 @@ begin
   else Result := NetAddrToStr6(A.sin6_addr);
 end;
 
-function Listen(const Host: AnsiString; Port: Word): cint;
+function LynListenOn(const Host: AnsiString; Port: Word): cint;
 var
   B: TIpBytes;
   A4: TInetSockAddr;
@@ -900,7 +902,7 @@ var
   I: Integer;
   Shown: AnsiString;
 begin
-  Server := Listen(Host, Port);
+  Server := LynListenOn(Host, Port);
   try
     FillChar(Act, SizeOf(Act), 0);
     Act.sa_handler := SigActionHandler(@OnStop);
@@ -1006,6 +1008,29 @@ begin
   if Length(Names) = 0 then WriteLn('Nothing to do');
 end;
 
+procedure ShowFailedJobs;
+var
+  Rows: TLynVal;
+  I: SizeInt;
+begin
+  Rows := LynArr;
+  if LynDbInstance.IsOpen and LynDbInstance.HasTable('_lyn_jobs') then
+    Rows := LynDbInstance.Query('SELECT id, name, attempts, error FROM _lyn_jobs WHERE status = ''failed'' ORDER BY id DESC LIMIT 200', []);
+  if Rows.Len = 0 then WriteLn('No failed jobs');
+  for I := 0 to Rows.Len - 1 do
+    WriteLn(Rows.At[I].GetStr('id'), '  ', Rows.At[I].GetStr('name'), '  ', Rows.At[I].GetStr('attempts'), ' times  ', LynLogText(LynMaskSecrets(Rows.At[I].GetStr('error'))));
+end;
+
+procedure ShowTasks;
+var
+  L: TLynVal;
+  I: SizeInt;
+begin
+  L := LynScheduleList;
+  if L.Len = 0 then WriteLn('No scheduled tasks');
+  for I := 0 to L.Len - 1 do WriteLn(L.At[I].GetStr('name'), '  ', L.At[I].GetStr('expr'));
+end;
+
 { Every minute what is due, until the process is stopped }
 procedure ScheduleWork;
 var
@@ -1083,6 +1108,7 @@ begin
     Dir := Root;
     if Dir = '' then Dir := LynExeDir;
     GLynRuntimeDir := RuntimeDir;
+    GLynBuilt := Root = '';
     LynLoadConfig(Dir);
     for A in GLynConfig.Notes do WriteLn(StdErr, 'lyn: ', LynLogText(A));
     for A in GLynConfig.Problems do WriteLn(StdErr, 'lyn.json: ', LynLogText(A));
@@ -1155,6 +1181,9 @@ begin
         if not Once and (N = 0) then Sleep(1000);
       until Once and (N = 0);
     end
+    else if Cmd = 'queue:failed' then ShowFailedJobs
+    else if Cmd = 'schedule:list' then ShowTasks
+    else if (Cmd = 'schedule:run') and (LynScheduleList.Len = 0) then WriteLn('No scheduled tasks')
     else if Cmd = 'schedule:run' then WriteLn(LynScheduleRunDue(Now), ' task(s) run')
     else if Cmd = 'schedule:work' then
     begin
@@ -1173,7 +1202,7 @@ begin
       Sent := Res.Body;
       Write(Sent);
     end
-    else Fail('Not a command: ' + Cmd + '. There are serve, migrate, migrate:rollback, migrate:status, queue:work, schedule:run and schedule:work');
+    else Fail('Not a command: ' + Cmd + '. There are serve, migrate, migrate:rollback, migrate:status, queue:work, queue:failed, schedule:list, schedule:run and schedule:work');
   except
     on E: Exception do Fail(E.Message);
   end;

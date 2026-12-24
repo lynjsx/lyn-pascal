@@ -5,7 +5,7 @@ unit lyn_db;
 interface
 
 uses
-  SysUtils, Classes, StrUtils, Math, ctypes, BaseUnix, sqlite3dyn, lyn_types, lyn_config;
+  SysUtils, Classes, DateUtils, StrUtils, Math, ctypes, BaseUnix, sqlite3dyn, lyn_types, lyn_config;
 
 type
   TLynAfterCommitProc = procedure;
@@ -170,6 +170,8 @@ function LynMigrateRun(ADb: TLynDb; const Migs: array of TLynMigration): TString
 function LynMigrateRollback(ADb: TLynDb; const Migs: array of TLynMigration): TStringArray;
 { The app's own }
 function LynMigrations: TLynMigrationArray;
+{ A path for a new migration in Dir: its name has the time in UTC, and is always later than the newest one there }
+function LynMigrationPath(const Dir, Slug: AnsiString): AnsiString;
 function LynFilterFillable(const Data: TLynVal; const Fillable: array of AnsiString): TLynVal;
 function LynEagerLoad(ADb: TLynDb; const Parents: TLynVal; const ChildTable, ForeignKey, LocalKey, AttachAs: AnsiString): TLynVal;
 
@@ -1338,6 +1340,40 @@ begin
   // (of before there were batches)
   if ADb.Scalar('SELECT COUNT(*) FROM pragma_table_info(''_lyn_migrations'') WHERE name = ''batch''').AsInt = 0 then
     ADb.Exec('ALTER TABLE _lyn_migrations ADD COLUMN batch INTEGER NOT NULL DEFAULT 1');
+end;
+
+{ 2026_12_24_093000 as a time; 0 for another name }
+function TimeOfName(const Name: AnsiString): TDateTime;
+var
+  I: Integer;
+  D, T: TDateTime;
+begin
+  Result := 0;
+  if Length(Name) < 17 then Exit;
+  for I := 1 to 17 do
+    if (I in [5, 8, 11]) <> (Name[I] = '_') then Exit
+    else if not (I in [5, 8, 11]) and not (Name[I] in ['0'..'9']) then Exit;
+  if TryEncodeDate(StrToInt(Copy(Name, 1, 4)), StrToInt(Copy(Name, 6, 2)), StrToInt(Copy(Name, 9, 2)), D) and
+     TryEncodeTime(StrToInt(Copy(Name, 12, 2)), StrToInt(Copy(Name, 14, 2)), StrToInt(Copy(Name, 16, 2)), 0, T) then Result := D + T;
+end;
+
+function LynMigrationPath(const Dir, Slug: AnsiString): AnsiString;
+var
+  SR: TSearchRec;
+  When_, Newest: TDateTime;
+begin
+  When_ := LocalTimeToUniversal(Now);
+  Newest := 0;
+  if FindFirst(LynJoinPath(Dir, '*.sql'), faAnyFile, SR) = 0 then
+  try
+    repeat
+      if TimeOfName(SR.Name) > Newest then Newest := TimeOfName(SR.Name);
+    until FindNext(SR) <> 0;
+  finally
+    FindClose(SR);
+  end;
+  if FormatDateTime('yyyymmddhhnnss', When_) <= FormatDateTime('yyyymmddhhnnss', Newest) then When_ := IncSecond(Newest);
+  Result := LynJoinPath(Dir, FormatDateTime('yyyy"_"mm"_"dd"_"hhnnss', When_) + '_' + Slug + '.sql');
 end;
 
 function LynMigrations: TLynMigrationArray;

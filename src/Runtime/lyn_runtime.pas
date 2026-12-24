@@ -961,7 +961,7 @@ begin
   end
   else
   begin
-    if GPageState.HasTitle then Title := GPageState.Title else if GLynConfig.AppName <> '' then Title := GLynConfig.AppName else Title := 'Lyn Pascal';
+    if GPageState.HasTitle then Title := GPageState.Title else Title := LynAppName;
     Result :=
       '<!DOCTYPE html>' + #10 +
       '<html lang="en">' + #10 +

@@ -10,7 +10,7 @@ Every Lyn port uses the same folders and the same keys in `lyn.json`, so an app 
 my-app/
   lyn.json              the settings, below
   .env                  APP_ENV, a random APP_KEY and the app's name; only you can read it, never in git
-  .gitignore            .env, the cache, storage/, database/*.sqlite*, dist/
+  .gitignore            .env, the cache, storage/, SQLite files, dist/, build/, logs
   ui/pages/             pages: ui/pages/Index.lynpa is /, Layout.lynpa goes around them
   ui/components/        components for the pages
   public/               files that are served as they are
@@ -53,7 +53,7 @@ Every key may be left out, and the file too. Folders are relative to the one `ly
 
 | Key | What it says | Without it |
 |---|---|---|
-| `name` | The app's name: the title of pages without one, and of Lyn Admin (`<name> Admin`) | none |
+| `name` | The app's name: the title of pages without one, and of Lyn Admin (`<name> Admin`) | `APP_NAME`, else the folder's name |
 | `sources` | The folders with source files: a list, or an object as in other ports (`{"ui": ""}`) | the whole app |
 | `pages` | The folder where a file is a page by its name; `false`: only `@Page` makes pages | `ui/pages` |
 | `components` | Where `lynpa ui:add` and Studio put components | `ui/components` |

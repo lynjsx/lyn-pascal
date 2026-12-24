@@ -6,7 +6,7 @@ interface
 
 uses
   SysUtils, Classes, StrUtils, DateUtils, process, BaseUnix, Unix,
-  lyn_types, lyn_crypto, lyn_config, lyn_where, lyn_jsx_parser, lyn_client_emitter, lyn_file_compiler, lyn_graph, lyn_runtime;
+  lyn_types, lyn_crypto, lyn_config, lyn_where, lyn_jsx_parser, lyn_client_emitter, lyn_file_compiler, lyn_graph, lyn_runtime, lyn_db;
 
 type
   TLynCheckResult = record
@@ -1440,17 +1440,17 @@ begin
     raise Exception.Create('Unknown starter preset ''' + P + '''. Valid presets: default, minimal, api, saas');
 
   if FileExists(AbsDir) and not DirectoryExists(AbsDir) or not IsEmptyDir(AbsDir) then
-    raise Exception.Create(TargetDir + ' isn''t empty');
+    raise Exception.Create(TargetDir + ' isn''t empty: choose another folder, or an empty one');
 
   if (Ext <> 'lynpa') and (Ext <> 'lpas') then raise Exception.Create('--ext is lynpa or lpas, not ' + Ext);
 
   AppKey := LynRandomHex(32);
   AppName := NameOfApp(AbsDir);
-  LynEnsureDir(AbsDir);
-  LynEnsureDir(LynJoinPath(AbsDir, 'app'));
+  if not LynEnsureDir(AbsDir) or not LynEnsureDir(LynJoinPath(AbsDir, 'app')) then
+    raise Exception.Create('The folder ' + AbsDir + ' can''t be made: choose one that you may write to');
   LynWriteFileText(LynJoinPath(AbsDir, 'database/migrations/.gitkeep'), '');
   if P <> 'api' then LynWriteFileText(LynJoinPath(AbsDir, 'ui/components/.gitkeep'), '');
-  LynWriteFileText(LynJoinPath(AbsDir, '.gitignore'), '.env' + #10 + '/.lyn-cache/' + #10 + '/storage/' + #10 + '/database/*.sqlite*' + #10 + '/dist/' + #10);
+  LynWriteFileText(LynJoinPath(AbsDir, '.gitignore'), '.env' + #10 + '/.lyn-cache/' + #10 + '/storage/' + #10 + '*.sqlite' + #10 + '*.sqlite-*' + #10 + '/dist/' + #10 + '/build/' + #10 + '*.log' + #10 + '.DS_Store' + #10);
   LynWriteFileText(LynJoinPath(AbsDir, 'lyn.json'),
     '{' + #10 +
     '    "name": ' + LynStr(AppName).ToJson + ',' + #10 +
@@ -1595,8 +1595,7 @@ begin
     '  user, countVal: TLynVal;' + #10 +
     '  appName: AnsiString;' + #10 +
     'begin' + #10 +
-    '  appName := LynEnv(''APP_NAME'', ''Lyn'');' + #10 +
-    '  LynPageTitle(appName);' + #10 +
+    '  appName := LynAppName; // lyn.json''s name, which is the title of a page without one, too' + #10 +
     '  user := LynAuthUser;' + #10 +
     '  countVal := state(0);' + #10 +
     '  Result := (' + #10 +
@@ -1605,6 +1604,7 @@ begin
     '      <p>{if user <> null then ''Signed in as '' + str(user[''email'']) else ''Full-stack Free Pascal without the bloat.''}</p>' + #10 +
     '      <div style="display:flex;gap:12px;align-items:center;margin:20px 0">' + #10 +
     '        <button type="button" onClick={procedure begin countVal := countVal + 1; end}>Clicked {countVal} times</button>' + #10 +
+    '        <a href="/register">Sign up</a>' + #10 +
     '        <a href="/login">Sign in</a>' + #10 +
     '        <a href="/dashboard">Dashboard</a>' + #10 +
     '        <a href="/_lyn/studio">Lyn Studio</a>' + #10 +
@@ -1629,51 +1629,86 @@ begin
     '  LynAuthLogin(LynObj([LynStr(''id''), Row[''id''], LynStr(''name''), Row[''name''], LynStr(''email''), Row[''email''], LynStr(''role''), Row[''role'']]));' + #10 +
     '  Result := LynStr(''/dashboard'');' + #10 +
     'end;' + #10#10 +
-    '// @Rpc' + #10 +
-    '// @Public' + #10 +
-    '// @RateLimit(5, 60)' + #10 +
-    'function sign_up(const name, email, password: AnsiString): TLynVal;' + #10 +
-    'var' + #10 +
-    '  Clean: TLynVal;' + #10 +
-    '  Id: Int64;' + #10 +
-    'begin' + #10 +
-    '  Clean := LynValidate(LynObj([LynStr(''name''), LynStr(Trim(name)), LynStr(''email''), LynStr(LowerCase(Trim(email))), LynStr(''password''), LynStr(password)]),' + #10 +
-    '    LynObj([LynStr(''name''), LynStr(''required|string|max:80''), LynStr(''email''), LynStr(''required|email|max:200''), LynStr(''password''), LynStr(''required|string|min:8|max:200'')]));' + #10 +
-    '  if not LynDbInstance.QueryOne(''SELECT id FROM users WHERE email = ?'', [Clean[''email'']]).IsNull then' + #10 +
-    '    LynThrow(422, ''There is an account with this email already.'');' + #10 +
-    '  // Everybody starts as a member; Lyn Admin on this computer can make somebody an admin' + #10 +
-    '  Id := LynDbInstance.InsertExec(''INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, ''''member'''')'', [Clean[''name''], Clean[''email''], LynStr(LynHashPassword(password))]);' + #10 +
-    '  LynAuthLogin(LynObj([LynStr(''id''), LynInt(Id), LynStr(''name''), Clean[''name''], LynStr(''email''), Clean[''email''], LynStr(''role''), LynStr(''member'')]));' + #10 +
-    '  Result := LynStr(''/dashboard'');' + #10 +
-    'end;' + #10#10 +
     '// @Page(''/login'')' + #10 +
     'function Login(props: TLynVal): TLynNode;' + #10 +
     'var' + #10 +
-    '  isNew, name, email, password, errMsg: TLynVal;' + #10 +
+    '  email, password, errMsg: TLynVal;' + #10 +
     'begin' + #10 +
-    '  LynPageTitle(''Sign In'');' + #10 +
-    '  isNew := state(False);' + #10 +
+    '  LynPageTitle(''Sign in'');' + #10 +
+    '  email := state('''');' + #10 +
+    '  password := state('''');' + #10 +
+    '  errMsg := state('''');' + #10 +
+    '  Result := (' + #10 +
+    '    <main style="max-width:420px;margin:48px auto;font-family:system-ui,sans-serif;padding:0 16px">' + #10 +
+    '      <h1>Sign in</h1>' + #10 +
+    '      {if errMsg <> '''' then <p role="alert" style="color:#dc2626">{errMsg}</p> else null}' + #10 +
+    '      <form style="display:flex;flex-direction:column;gap:10px" onSubmit={procedure(e) begin' + #10 +
+    '        e.preventDefault();' + #10 +
+    '        try' + #10 +
+    '          navigate(sign_in(email, password), { reload: true });' + #10 +
+    '        except' + #10 +
+    '          on E: Exception do errMsg := E.Message;' + #10 +
+    '        end;' + #10 +
+    '      end}>' + #10 +
+    '        <label>Email <input type="email" name="email" autocomplete="username" required={true} value={email} onInput={procedure(e) begin email := e.target.value; end} /></label>' + #10 +
+    '        <label>Password <input type="password" name="password" autocomplete="current-password" required={true} value={password} onInput={procedure(e) begin password := e.target.value; end} /></label>' + #10 +
+    '        <button type="submit">Sign in</button>' + #10 +
+    '      </form>' + #10 +
+    '      <p>No account yet? <a href="/register">Sign up</a></p>' + #10 +
+    '    </main>' + #10 +
+    '  );' + #10 +
+    'end;' + #10);
+
+  LynWriteFileText(LynJoinPath(AbsDir, 'ui/pages/Register.' + Ext),
+    '// @Rpc' + #10 +
+    '// @Public' + #10 +
+    '// @RateLimit(10, 60)' + #10 +
+    'function sign_up(const name, email, password: AnsiString): TLynVal;' + #10 +
+    'var' + #10 +
+    '  Clean: TLynVal;' + #10 +
+    '  Hash: AnsiString;' + #10 +
+    '  Id: Int64;' + #10 +
+    'begin' + #10 +
+    '  if (Trim(name) = '''') or (Length(name) > 80) then LynThrow(422, ''A name of 1 to 80 characters, please.'');' + #10 +
+    '  if (Length(password) < 8) or (Length(password) > 200) then LynThrow(422, ''A password of 8 characters or more, please.'');' + #10 +
+    '  Clean := LynValidate(LynObj([LynStr(''name''), LynStr(Trim(name)), LynStr(''email''), LynStr(LowerCase(Trim(email))), LynStr(''password''), LynStr(password)]),' + #10 +
+    '    LynObj([LynStr(''name''), LynStr(''required|string|max:80''), LynStr(''email''), LynStr(''required|email|max:200''), LynStr(''password''), LynStr(''required|string|min:8|max:200'')]));' + #10 +
+    '  Hash := LynHashPassword(password); // before the look: it takes as long when the account is there already' + #10 +
+    '  if not LynDbInstance.QueryOne(''SELECT id FROM users WHERE email = ?'', [Clean[''email'']]).IsNull then' + #10 +
+    '    LynThrow(422, ''There is an account with this email already.'');' + #10 +
+    '  // Everybody starts as a member; Lyn Admin on this computer can make somebody an admin' + #10 +
+    '  Id := LynDbInstance.InsertExec(''INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, ''''member'''')'', [Clean[''name''], Clean[''email''], LynStr(Hash)]);' + #10 +
+    '  LynAuthLogin(LynObj([LynStr(''id''), LynInt(Id), LynStr(''name''), Clean[''name''], LynStr(''email''), Clean[''email''], LynStr(''role''), LynStr(''member'')]));' + #10 +
+    '  Result := LynStr(''/dashboard'');' + #10 +
+    'end;' + #10#10 +
+    '// @Page(''/register'')' + #10 +
+    'function Register(props: TLynVal): TLynNode;' + #10 +
+    'var' + #10 +
+    '  name, email, password, errMsg: TLynVal;' + #10 +
+    'begin' + #10 +
+    '  LynPageTitle(''Sign up'');' + #10 +
     '  name := state('''');' + #10 +
     '  email := state('''');' + #10 +
     '  password := state('''');' + #10 +
     '  errMsg := state('''');' + #10 +
     '  Result := (' + #10 +
     '    <main style="max-width:420px;margin:48px auto;font-family:system-ui,sans-serif;padding:0 16px">' + #10 +
-    '      <h1>{if isNew then ''New account'' else ''Sign in''}</h1>' + #10 +
-    '      {if errMsg <> '''' then <p style="color:#dc2626">{errMsg}</p> else null}' + #10 +
-    '      <div style="display:flex;flex-direction:column;gap:10px">' + #10 +
-    '        {if isNew then <input type="text" placeholder="Name" value={name} onInput={procedure(e) begin name := e.target.value; end} /> else null}' + #10 +
-    '        <input type="email" placeholder="Email" value={email} onInput={procedure(e) begin email := e.target.value; end} />' + #10 +
-    '        <input type="password" placeholder="Password" value={password} onInput={procedure(e) begin password := e.target.value; end} />' + #10 +
-    '        <button type="button" onClick={procedure begin' + #10 +
-    '          try' + #10 +
-    '            if isNew then navigate(sign_up(name, email, password), { reload: true }) else navigate(sign_in(email, password), { reload: true });' + #10 +
-    '          except' + #10 +
-    '            on E: Exception do errMsg := E.Message;' + #10 +
-    '          end;' + #10 +
-    '        end}>{if isNew then ''Create account'' else ''Sign in''}</button>' + #10 +
-    '        <button type="button" onClick={procedure begin isNew := not isNew; errMsg := ''''; end}>{if isNew then ''I have an account'' else ''New here?''}</button>' + #10 +
-    '      </div>' + #10 +
+    '      <h1>Sign up</h1>' + #10 +
+    '      {if errMsg <> '''' then <p role="alert" style="color:#dc2626">{errMsg}</p> else null}' + #10 +
+    '      <form style="display:flex;flex-direction:column;gap:10px" onSubmit={procedure(e) begin' + #10 +
+    '        e.preventDefault();' + #10 +
+    '        try' + #10 +
+    '          navigate(sign_up(name, email, password), { reload: true });' + #10 +
+    '        except' + #10 +
+    '          on E: Exception do errMsg := E.Message;' + #10 +
+    '        end;' + #10 +
+    '      end}>' + #10 +
+    '        <label>Name <input type="text" name="name" autocomplete="name" required={true} value={name} onInput={procedure(e) begin name := e.target.value; end} /></label>' + #10 +
+    '        <label>Email <input type="email" name="email" autocomplete="username" required={true} value={email} onInput={procedure(e) begin email := e.target.value; end} /></label>' + #10 +
+    '        <label>Password, 8 characters or more <input type="password" name="password" autocomplete="new-password" minlength="8" required={true} value={password} onInput={procedure(e) begin password := e.target.value; end} /></label>' + #10 +
+    '        <button type="submit">Sign up</button>' + #10 +
+    '      </form>' + #10 +
+    '      <p>You have an account? <a href="/login">Sign in</a></p>' + #10 +
     '    </main>' + #10 +
     '  );' + #10 +
     'end;' + #10);
@@ -1797,8 +1832,7 @@ begin
   if Copy(Table, 1, 7) = 'create_' then Delete(Table, 1, 7);
   if (Length(Table) > 6) and (Copy(Table, Length(Table) - 5, 6) = '_table') then SetLength(Table, Length(Table) - 6);
   LynEnsureDir(MigrationsDir);
-  Result := LynJoinPath(MigrationsDir, FormatDateTime('yyyy_mm_dd_hhnnss', Now) + '_' + Slug + '.sql');
-  if FileExists(Result) then raise Exception.Create(Result + ' is there already');
+  Result := LynMigrationPath(MigrationsDir, Slug);
   LynWriteFileText(Result,
     '-- up' + #10 +
     'CREATE TABLE "' + Table + '" (' + #10 +

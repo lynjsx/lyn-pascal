@@ -46,6 +46,8 @@ type
 
 var
   GLynConfig: TLynConfig;
+  { This program is one that lynpa build made: it is in production unless APP_ENV says otherwise }
+  GLynBuilt: Boolean = False;
 
 procedure LynLoadEnvFile(const EnvPath: AnsiString);
 function LynEnv(const Key: AnsiString; const Def: AnsiString = ''): AnsiString;
@@ -58,6 +60,8 @@ function LynSourceStem(const Path: AnsiString): AnsiString;
 { LynReadConfig leaves GLynConfig as it is }
 function LynReadConfig(const RootDir: AnsiString): TLynConfig;
 function LynLoadConfig(const RootDir: AnsiString): TLynConfig;
+{ lyn.json's name, else APP_NAME, else the folder's }
+function LynAppName: AnsiString;
 { In production a missing or weak APP_KEY is an error; while developing a random one is kept in .lyn-cache }
 procedure LynEnsureAppKey(var Cfg: TLynConfig);
 procedure LynValidateProductionConfig(const Cfg: TLynConfig);
@@ -227,6 +231,14 @@ begin
   end;
 end;
 
+function LynAppName: AnsiString;
+begin
+  Result := GLynConfig.AppName;
+  if Result = '' then Result := Trim(LynEnv('APP_NAME', ''));
+  if Result = '' then Result := ExtractFileName(ExcludeTrailingPathDelimiter(GLynConfig.RootDir));
+  if Result = '' then Result := 'Lyn';
+end;
+
 function LynReadConfig(const RootDir: AnsiString): TLynConfig;
 var
   AbsRoot, CfgFile, Raw, Word_: AnsiString;
@@ -273,7 +285,7 @@ begin
   Result_Problems := nil;
   Result_Stops := False;
   Result.RootDir := AbsRoot;
-  Result.AppEnv := Trim(LynEnv('APP_ENV', LynEnv('LYN_ENV', 'development')));
+  Result.AppEnv := Trim(LynEnv('APP_ENV', LynEnv('LYN_ENV', IfThen(GLynBuilt, 'production', 'development'))));
   Word_ := LowerCase(Result.AppEnv);
   if LynConfigIsProd(Result) and (Word_ <> 'production') and (Word_ <> 'prod') then
     Add(Result.Notes, IfThen(LynEnv('APP_ENV', '') <> '', 'APP_ENV', 'LYN_ENV') + '=' + Result.AppEnv + ' isn''t a name that Lyn knows, so the app runs as in production (for development write development, dev, local, test or testing)');
