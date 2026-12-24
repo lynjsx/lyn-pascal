@@ -1,0 +1,1487 @@
+// @Unit('kanban_actions')
+uses boot;
+
+function SanitizeUserRow(const Row: TLynVal): TLynVal;
+var
+  OutObj: TLynVal;
+  NameStr: AnsiString;
+begin
+  if Row.IsNull then Exit(LynNull);
+  OutObj := Row.Clone;
+  OutObj.Del('password_hash');
+  NameStr := OutObj.GetStr('name', 'U');
+  OutObj['initials'] := LynStr(UpperCase(Copy(NameStr, 1, 2)));
+  Result := OutObj;
+end;
+
+function CurrentUser: TLynVal;
+var
+  U, FirstAdmin: TLynVal;
+begin
+  U := LynAuthUser;
+  if not U.IsNull then Exit(SanitizeUserRow(U));
+  if LynSessionGet('kanban_signed_out', LynBool(False)).AsBool(False) then
+    Exit(LynNull);
+  // While developing, the first visit from this computer is signed in at once. Everybody else gets the sign-in page
+  if not LynAuthDemoAllowed then Exit(LynNull);
+
+  FirstAdmin := DbOne('SELECT * FROM users WHERE role = ''admin'' ORDER BY id ASC LIMIT 1');
+  if FirstAdmin.IsNull then
+    FirstAdmin := DbOne('SELECT * FROM users ORDER BY id ASC LIMIT 1');
+  if FirstAdmin.IsNull then Exit(LynNull);
+
+  U := SanitizeUserRow(FirstAdmin);
+  if LynAuthDemo(U) then Result := U else Result := LynNull;
+end;
+
+function CurrentThemePref: AnsiString;
+begin
+  Result := LynSessionGet('kanban_theme', LynStr('light')).AsStr('light');
+  if Result <> 'dark' then Result := 'light';
+end;
+
+function IsLeadUser(const U: TLynVal): Boolean;
+var
+  R: AnsiString;
+begin
+  if U.IsNull then Exit(False);
+  R := LowerCase(U.GetStr('role', ''));
+  Result := (R = 'admin') or (R = 'lead');
+end;
+
+function DemoUsers: TLynVal;
+var
+  Rows: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery('SELECT * FROM users ORDER BY id ASC');
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+    Result.Push(SanitizeUserRow(Rows.At[I]));
+end;
+
+function ListProjects: TLynVal;
+var
+  Projects, P, DoneCols, Tasks: TLynVal;
+  I, J, K, Pid, OpenCnt: SizeInt;
+  IsDone: Boolean;
+begin
+  Projects := DbQuery('SELECT * FROM projects ORDER BY id ASC');
+  Result := LynArr;
+  for I := 0 to Projects.Len - 1 do
+  begin
+    P := Projects.At[I].Clone;
+    Pid := P.GetInt('id', 0);
+    DoneCols := DbQuery('SELECT id FROM columns WHERE project_id = ? AND is_done = 1', [LynInt(Pid)]);
+    Tasks := DbQuery('SELECT column_id FROM tasks WHERE project_id = ?', [LynInt(Pid)]);
+    OpenCnt := 0;
+    for J := 0 to Tasks.Len - 1 do
+    begin
+      IsDone := False;
+      for K := 0 to DoneCols.Len - 1 do
+        if DoneCols.At[K].GetInt('id', 0) = Tasks.At[J].GetInt('column_id', 0) then
+        begin
+          IsDone := True;
+          Break;
+        end;
+      if not IsDone then Inc(OpenCnt);
+    end;
+    P['open_count'] := LynInt(OpenCnt);
+    P['total_count'] := LynInt(Tasks.Len);
+    Result.Push(P);
+  end;
+end;
+
+// @Rpc
+// @Public
+function setThemePref(const theme: AnsiString): TLynVal;
+var
+  Clean: AnsiString;
+begin
+  if LowerCase(Trim(theme)) = 'dark' then Clean := 'dark' else Clean := 'light';
+  LynSessionSet('kanban_theme', LynStr(Clean));
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('theme'), LynStr(Clean)]);
+end;
+
+// @Rpc
+// @Public
+function switchUser(userId: Int64): TLynVal;
+var
+  Row, CleanUser: TLynVal;
+begin
+  Row := DbOne('SELECT * FROM users WHERE id = ?', [LynInt(userId)]);
+  if Row.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('User account not found.')]));
+  CleanUser := SanitizeUserRow(Row);
+  if not LynAuthDemo(CleanUser) then LynThrow(403, 'Without a password this works only while developing, on this computer.');
+  LynSessionDelete('kanban_signed_out');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('user'), CleanUser]);
+end;
+
+// @Rpc
+// @Public
+// @RateLimit(10, 60)
+function signInUser(const email, password: AnsiString): TLynVal;
+var
+  CleanEmail: AnsiString;
+  Row, CleanUser: TLynVal;
+begin
+  CleanEmail := LowerCase(Trim(email));
+  if (CleanEmail = '') or (Pos('@', CleanEmail) <= 1) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please enter a valid email address.')]));
+  if Length(password) < 4 then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Password must be at least 4 characters.')]));
+
+  Row := DbOne('SELECT * FROM users WHERE LOWER(email) = ?', [LynStr(CleanEmail)]);
+  if not LynVerifyPassword(password, Row.GetStr('password_hash', '')) or Row.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Invalid email or password.')]));
+
+  CleanUser := SanitizeUserRow(Row);
+  LynSessionDelete('kanban_signed_out');
+  LynAuthLogin(CleanUser);
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('user'), CleanUser]);
+end;
+
+// @Rpc
+// @Public
+function signOutUser: TLynVal;
+begin
+  LynAuthLogout;
+  LynSessionSet('kanban_signed_out', LynBool(True));
+  LynSessionSave;
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function ComputeProjectMetrics(const projectCode: AnsiString): TLynVal;
+var
+  Code, TodayStr: AnsiString;
+  Proj, Cols, Tasks, ColStats, C, T, DoneMap: TLynVal;
+  Pid, Cid, Cnt, Wip, WipAlerts, TotalPts, DonePts, OpenCnt, DoneCnt, OverdueCnt, UnassignedCnt, Pct: Int64;
+  I: SizeInt;
+  IsDone: Boolean;
+  DueStr: AnsiString;
+begin
+  Code := UpperCase(Trim(projectCode));
+  Proj := DbOne('SELECT * FROM projects WHERE code = ?', [LynStr(Code)]);
+  if Proj.IsNull then
+    Proj := DbOne('SELECT * FROM projects ORDER BY id ASC LIMIT 1');
+  if Proj.IsNull then
+    Exit(LynObj([LynStr('error'), LynStr('No project found')]));
+
+  Pid := Proj.GetInt('id', 0);
+  Cols := DbQuery('SELECT * FROM columns WHERE project_id = ? ORDER BY position ASC, id ASC', [LynInt(Pid)]);
+  DoneMap := LynObj;
+  ColStats := LynArr;
+  WipAlerts := 0;
+
+  for I := 0 to Cols.Len - 1 do
+  begin
+    C := Cols.At[I];
+    Cid := C.GetInt('id', 0);
+    if C.GetInt('is_done', 0) <> 0 then
+      DoneMap[IntToStr(Cid)] := LynBool(True);
+    Cnt := DbScalar('SELECT COUNT(*) FROM tasks WHERE column_id = ?', [LynInt(Cid)]).AsInt(0);
+    Wip := C.GetInt('wip_limit', 0);
+    if (Wip > 0) and (Cnt > Wip) then Inc(WipAlerts);
+    ColStats.Push(LynObj([
+      LynStr('id'), LynInt(Cid),
+      LynStr('name'), LynStr(C.GetStr('name', '')),
+      LynStr('color'), LynStr(C.GetStr('color', '#64748b')),
+      LynStr('count'), LynInt(Cnt),
+      LynStr('wipLimit'), LynInt(Wip),
+      LynStr('exceeded'), LynBool((Wip > 0) and (Cnt > Wip))
+    ]));
+  end;
+
+  Tasks := DbQuery('SELECT * FROM tasks WHERE project_id = ?', [LynInt(Pid)]);
+  TodayStr := FormatDateTime('yyyy-mm-dd', Date);
+  TotalPts := 0;
+  DonePts := 0;
+  OpenCnt := 0;
+  DoneCnt := 0;
+  OverdueCnt := 0;
+  UnassignedCnt := 0;
+
+  for I := 0 to Tasks.Len - 1 do
+  begin
+    T := Tasks.At[I];
+    TotalPts := TotalPts + T.GetInt('story_points', 0);
+    IsDone := DoneMap.GetBool(IntToStr(T.GetInt('column_id', 0)), False);
+    if IsDone then
+    begin
+      DonePts := DonePts + T.GetInt('story_points', 0);
+      Inc(DoneCnt);
+    end
+    else
+    begin
+      Inc(OpenCnt);
+      if T['assignee_id'].IsNull or (T.GetInt('assignee_id', 0) = 0) then
+        Inc(UnassignedCnt);
+      DueStr := T.GetStr('due_date', '');
+      if (DueStr <> '') and (DueStr < TodayStr) then
+        Inc(OverdueCnt);
+    end;
+  end;
+
+  if TotalPts > 0 then Pct := Round((DonePts / TotalPts) * 100) else Pct := 0;
+
+  Result := LynObj([
+    LynStr('projectCode'), LynStr(Proj.GetStr('code', 'SFL')),
+    LynStr('projectName'), LynStr(Proj.GetStr('name', 'SprintFlow')),
+    LynStr('totalTasks'), LynInt(Tasks.Len),
+    LynStr('openTasks'), LynInt(OpenCnt),
+    LynStr('doneTasks'), LynInt(DoneCnt),
+    LynStr('totalPoints'), LynInt(TotalPts),
+    LynStr('donePoints'), LynInt(DonePts),
+    LynStr('completionPct'), LynInt(Pct),
+    LynStr('overdueTasks'), LynInt(OverdueCnt),
+    LynStr('unassignedTasks'), LynInt(UnassignedCnt),
+    LynStr('wipAlerts'), LynInt(WipAlerts),
+    LynStr('columns'), ColStats
+  ]);
+end;
+
+// @Rpc
+// @Auth
+function loadKanbanBoard(const projectCode: AnsiString): TLynVal;
+var
+  Projects, Project, Users, UserById, Columns, Sprints, RawTasks: TLynVal;
+  CommentMap, AttMap, CmtRows, AttRows: TLynVal;
+  TasksOut, NormCols, NormSprints, Checklist, LabelsArr: TLynVal;
+  Code, TodayStr, DueStr, LabelsCsv, SearchBlob: AnsiString;
+  I, J, Pid, ActiveSprintId, Tid, Aid, CheckDone, PrevId, NextId: Int64;
+  U, T, C, S, Assignee: TLynVal;
+  Ok: Boolean;
+  LblParts: TStringArray;
+  Lb: AnsiString;
+begin
+  Projects := ListProjects;
+  Code := UpperCase(Trim(projectCode));
+  Project := LynNull;
+  for I := 0 to Projects.Len - 1 do
+    if UpperCase(Projects.At[I].GetStr('code', '')) = Code then
+    begin
+      Project := Projects.At[I];
+      Break;
+    end;
+  if Project.IsNull and (Projects.Len > 0) then
+    Project := Projects.At[0];
+  if Project.IsNull then
+    Exit(LynObj([
+      LynStr('project'), LynNull, LynStr('projects'), LynArr, LynStr('columns'), LynArr,
+      LynStr('sprints'), LynArr, LynStr('activeSprintId'), LynInt(0),
+      LynStr('tasks'), LynArr, LynStr('users'), LynArr, LynStr('metrics'), LynObj
+    ]));
+
+  Pid := Project.GetInt('id', 0);
+  Users := DemoUsers;
+  UserById := LynObj;
+  for I := 0 to Users.Len - 1 do
+  begin
+    U := Users.At[I];
+    UserById[IntToStr(U.GetInt('id', 0))] := U;
+  end;
+
+  Columns := DbQuery('SELECT * FROM columns WHERE project_id = ? ORDER BY position ASC, id ASC', [LynInt(Pid)]);
+  Sprints := DbQuery('SELECT * FROM sprints WHERE project_id = ? ORDER BY id DESC', [LynInt(Pid)]);
+
+  ActiveSprintId := 0;
+  for I := 0 to Sprints.Len - 1 do
+    if Sprints.At[I].GetStr('status', '') = 'active' then
+    begin
+      ActiveSprintId := Sprints.At[I].GetInt('id', 0);
+      Break;
+    end;
+
+  RawTasks := DbQuery('SELECT * FROM tasks WHERE project_id = ? ORDER BY position ASC, id ASC', [LynInt(Pid)]);
+
+  CommentMap := LynObj;
+  CmtRows := DbQuery('SELECT task_id, COUNT(*) AS cnt FROM task_comments GROUP BY task_id');
+  for I := 0 to CmtRows.Len - 1 do
+    CommentMap[IntToStr(CmtRows.At[I].GetInt('task_id', 0))] := LynInt(CmtRows.At[I].GetInt('cnt', 0));
+
+  AttMap := LynObj;
+  AttRows := DbQuery('SELECT task_id, COUNT(*) AS cnt FROM task_attachments GROUP BY task_id');
+  for I := 0 to AttRows.Len - 1 do
+    AttMap[IntToStr(AttRows.At[I].GetInt('task_id', 0))] := LynInt(AttRows.At[I].GetInt('cnt', 0));
+
+  TodayStr := FormatDateTime('yyyy-mm-dd', Date);
+  TasksOut := LynArr;
+  for I := 0 to RawTasks.Len - 1 do
+  begin
+    T := RawTasks.At[I];
+    Tid := T.GetInt('id', 0);
+    Aid := T.GetInt('assignee_id', 0);
+    if (Aid > 0) and UserById.Has(IntToStr(Aid)) then
+      Assignee := UserById[IntToStr(Aid)]
+    else
+      Assignee := LynNull;
+
+    Checklist := LynJsonDecode(T.GetStr('checklist_json', '[]'), Ok);
+    if (not Ok) or (Checklist.Kind <> lvArr) then Checklist := LynArr;
+    CheckDone := 0;
+    for J := 0 to Checklist.Len - 1 do
+      if Checklist.At[J].GetBool('done', False) then Inc(CheckDone);
+
+    DueStr := T.GetStr('due_date', '');
+    LabelsCsv := T.GetStr('labels', '');
+    LabelsArr := LynArr;
+    if Trim(LabelsCsv) <> '' then
+    begin
+      LblParts := SplitString(LabelsCsv, ',');
+      for J := 0 to High(LblParts) do
+      begin
+        Lb := Trim(LblParts[J]);
+        if Lb <> '' then LabelsArr.Push(LynStr(Lb));
+      end;
+    end;
+
+    SearchBlob := LowerCase(
+      T.GetStr('code', '') + ' ' +
+      T.GetStr('title', '') + ' ' +
+      LabelsCsv + ' ' +
+      StrUtils.IfThen(not Assignee.IsNull, Assignee.GetStr('name', 'Unassigned'), 'Unassigned')
+    );
+
+    TasksOut.Push(LynObj([
+      LynStr('id'), LynInt(Tid),
+      LynStr('project_id'), LynInt(Pid),
+      LynStr('column_id'), LynInt(T.GetInt('column_id', 0)),
+      LynStr('sprint_id'), LynInt(T.GetInt('sprint_id', 0)),
+      LynStr('code'), LynStr(T.GetStr('code', '')),
+      LynStr('title'), LynStr(T.GetStr('title', '')),
+      LynStr('description'), LynStr(T.GetStr('description', '')),
+      LynStr('priority'), LynStr(T.GetStr('priority', 'medium')),
+      LynStr('type'), LynStr(T.GetStr('type', 'feature')),
+      LynStr('type_upper'), LynStr(UpperCase(T.GetStr('type', 'feature'))),
+      LynStr('story_points'), LynInt(T.GetInt('story_points', 3)),
+      LynStr('assignee_id'), LynInt(Aid),
+      LynStr('assignee_name'), LynStr(StrUtils.IfThen(not Assignee.IsNull, Assignee.GetStr('name', 'Unassigned'), 'Unassigned')),
+      LynStr('assignee_initials'), LynStr(StrUtils.IfThen(not Assignee.IsNull, UpperCase(Copy(Assignee.GetStr('name', '?'), 1, 2)), '?')),
+      LynStr('assignee_color'), LynStr(StrUtils.IfThen(not Assignee.IsNull, Assignee.GetStr('avatar_color', '#64748b'), '#64748b')),
+      LynStr('due_date'), LynStr(DueStr),
+      LynStr('due_short'), LynStr(Copy(DueStr, 6, 5)),
+      LynStr('is_overdue'), LynBool((DueStr <> '') and (DueStr < TodayStr)),
+      LynStr('labels'), LabelsArr,
+      LynStr('labels_csv'), LynStr(LabelsCsv),
+      LynStr('search_blob'), LynStr(SearchBlob),
+      LynStr('position'), LynInt(T.GetInt('position', 0)),
+      LynStr('checklist'), Checklist,
+      LynStr('check_total'), LynInt(Checklist.Len),
+      LynStr('check_done'), LynInt(CheckDone),
+      LynStr('comments_count'), LynInt(CommentMap.GetInt(IntToStr(Tid), 0)),
+      LynStr('attachments_count'), LynInt(AttMap.GetInt(IntToStr(Tid), 0))
+    ]));
+  end;
+
+  NormCols := LynArr;
+  for I := 0 to Columns.Len - 1 do
+  begin
+    C := Columns.At[I];
+    if I > 0 then PrevId := Columns.At[I - 1].GetInt('id', 0) else PrevId := 0;
+    if I + 1 < Columns.Len then NextId := Columns.At[I + 1].GetInt('id', 0) else NextId := 0;
+    NormCols.Push(LynObj([
+      LynStr('id'), LynInt(C.GetInt('id', 0)),
+      LynStr('slug'), LynStr(C.GetStr('slug', '')),
+      LynStr('name'), LynStr(C.GetStr('name', '')),
+      LynStr('color'), LynStr(C.GetStr('color', '#64748b')),
+      LynStr('wip_limit'), LynInt(C.GetInt('wip_limit', 0)),
+      LynStr('position'), LynInt(C.GetInt('position', 0)),
+      LynStr('is_done'), LynBool(C.GetInt('is_done', 0) <> 0),
+      LynStr('prev_col_id'), LynInt(PrevId),
+      LynStr('next_col_id'), LynInt(NextId)
+    ]));
+  end;
+
+  NormSprints := LynArr;
+  for I := 0 to Sprints.Len - 1 do
+  begin
+    S := Sprints.At[I];
+    NormSprints.Push(LynObj([
+      LynStr('id'), LynInt(S.GetInt('id', 0)),
+      LynStr('name'), LynStr(S.GetStr('name', '')),
+      LynStr('goal'), LynStr(S.GetStr('goal', '')),
+      LynStr('start_date'), LynStr(S.GetStr('start_date', '')),
+      LynStr('end_date'), LynStr(S.GetStr('end_date', '')),
+      LynStr('status'), LynStr(S.GetStr('status', 'planned')),
+      LynStr('status_upper'), LynStr(UpperCase(S.GetStr('status', 'planned')))
+    ]));
+  end;
+
+  Result := LynObj([
+    LynStr('project'), Project,
+    LynStr('projects'), Projects,
+    LynStr('columns'), NormCols,
+    LynStr('sprints'), NormSprints,
+    LynStr('activeSprintId'), LynInt(ActiveSprintId),
+    LynStr('tasks'), TasksOut,
+    LynStr('users'), Users,
+    LynStr('metrics'), ComputeProjectMetrics(Project.GetStr('code', 'SFL'))
+  ]);
+end;
+
+// @Rpc
+// @Permission('tasks.edit')
+function moveTask(taskId, targetColumnId, beforeTaskId: Int64): TLynVal;
+var
+  U, Res, TaskRow, ProjRow: TLynVal;
+  ProjCode: AnsiString;
+begin
+  U := CurrentUser;
+  if U.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please sign in first.')]));
+  try
+    Res := KanbanMoveTask(taskId, targetColumnId, beforeTaskId, U.GetStr('name', 'Member'));
+    TaskRow := DbOne('SELECT project_id FROM tasks WHERE id = ?', [LynInt(taskId)]);
+    ProjCode := 'SFL';
+    if not TaskRow.IsNull then
+    begin
+      ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(TaskRow.GetInt('project_id', 1))]);
+      if not ProjRow.IsNull then ProjCode := ProjRow.GetStr('code', 'SFL');
+    end;
+    Res['ok'] := LynBool(True);
+    Res['board'] := loadKanbanBoard(ProjCode);
+    Result := Res;
+  except
+    on E: Exception do
+      Result := LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr(E.Message)]);
+  end;
+end;
+
+// @Rpc
+// @Permission('tasks.create')
+function quickCreateTask(projectId, columnId: Int64; const title: AnsiString; sprintId: Int64): TLynVal;
+var
+  U, Proj, MaxRow: TLynVal;
+  CleanTitle, Code: AnsiString;
+  Seq, NextPos, NewId, NowTs: Int64;
+  SidVal: TLynVal;
+begin
+  U := CurrentUser;
+  if U.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please sign in first.')]));
+  CleanTitle := Trim(title);
+  if Length(CleanTitle) < 2 then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Title must be at least 2 characters.')]));
+  if Length(CleanTitle) > 180 then
+    CleanTitle := Copy(CleanTitle, 1, 180);
+
+  Proj := DbOne('SELECT * FROM projects WHERE id = ?', [LynInt(projectId)]);
+  if Proj.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Project not found.')]));
+
+  NowTs := KanbanNowUnix;
+  if sprintId > 0 then SidVal := LynInt(sprintId) else SidVal := LynNull;
+
+  LynDbInstance.BeginTx;
+  try
+    Seq := Proj.GetInt('next_seq', 101);
+    Code := Proj.GetStr('code', 'SFL') + '-' + IntToStr(Seq);
+    DbExec('UPDATE projects SET next_seq = ? WHERE id = ?', [LynInt(Seq + 1), LynInt(projectId)]);
+    MaxRow := DbOne('SELECT position FROM tasks WHERE column_id = ? ORDER BY position DESC LIMIT 1', [LynInt(columnId)]);
+    if MaxRow.IsNull then NextPos := 10 else NextPos := MaxRow.GetInt('position', 0) + 10;
+
+    NewId := DbInsert(
+      'INSERT INTO tasks (project_id, column_id, sprint_id, code, title, description, priority, type, story_points, assignee_id, reporter_id, due_date, labels, position, checklist_json, created_at, updated_at) ' +
+      'VALUES (?, ?, ?, ?, ?, '''', ''medium'', ''feature'', 3, NULL, ?, NULL, '''', ?, ''[]'', ?, ?)',
+      [LynInt(projectId), LynInt(columnId), SidVal, LynStr(Code), LynStr(CleanTitle), LynInt(U.GetInt('id', 1)), LynInt(NextPos), LynInt(NowTs), LynInt(NowTs)]
+    );
+    LynDbInstance.CommitTx;
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+
+  KanbanLogActivity(projectId, NewId, U.GetStr('name', 'Member'), 'created_task', 'Created ' + Code + ' (' + CleanTitle + ')');
+  Result := LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('id'), LynInt(NewId),
+    LynStr('code'), LynStr(Code),
+    LynStr('board'), loadKanbanBoard(Proj.GetStr('code', 'SFL'))
+  ]);
+end;
+
+// @Rpc
+// @Auth
+function getTaskDetail(taskId: Int64): TLynVal;
+var
+  T, Users, UserMap, CmtRows, AttRows, Comments, Attachments, Checklist, C, A, Author: TLynVal;
+  I, SizeKb: Int64;
+  Ok: Boolean;
+begin
+  T := DbOne('SELECT * FROM tasks WHERE id = ?', [LynInt(taskId)]);
+  if T.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Task not found.')]));
+
+  Users := DemoUsers;
+  UserMap := LynObj;
+  for I := 0 to Users.Len - 1 do
+    UserMap[IntToStr(Users.At[I].GetInt('id', 0))] := Users.At[I];
+
+  Comments := LynArr;
+  CmtRows := DbQuery('SELECT * FROM task_comments WHERE task_id = ? ORDER BY created_at ASC, id ASC', [LynInt(taskId)]);
+  for I := 0 to CmtRows.Len - 1 do
+  begin
+    C := CmtRows.At[I];
+    Author := UserMap.Get(IntToStr(C.GetInt('user_id', 0)), LynNull);
+    Comments.Push(LynObj([
+      LynStr('id'), LynInt(C.GetInt('id', 0)),
+      LynStr('author'), LynStr(StrUtils.IfThen(not Author.IsNull, Author.GetStr('name', 'Member'), 'Member')),
+      LynStr('avatar_color'), LynStr(StrUtils.IfThen(not Author.IsNull, Author.GetStr('avatar_color', '#64748b'), '#64748b')),
+      LynStr('body'), LynStr(C.GetStr('body', '')),
+      LynStr('at'), LynStr(KanbanFormatTs(C.GetInt('created_at', 0)))
+    ]));
+  end;
+
+  Attachments := LynArr;
+  AttRows := DbQuery('SELECT * FROM task_attachments WHERE task_id = ? ORDER BY created_at DESC, id DESC', [LynInt(taskId)]);
+  for I := 0 to AttRows.Len - 1 do
+  begin
+    A := AttRows.At[I];
+    SizeKb := Round(A.GetInt('size_bytes', 0) / 1024.0);
+    if SizeKb < 1 then SizeKb := 1;
+    Attachments.Push(LynObj([
+      LynStr('id'), LynInt(A.GetInt('id', 0)),
+      LynStr('file_name'), LynStr(A.GetStr('file_name', '')),
+      LynStr('mime_type'), LynStr(A.GetStr('mime_type', '')),
+      LynStr('size_kb'), LynInt(SizeKb),
+      LynStr('download_url'), LynStr('/api/attachments/' + IntToStr(A.GetInt('id', 0)) + '/download')
+    ]));
+  end;
+
+  Checklist := LynJsonDecode(T.GetStr('checklist_json', '[]'), Ok);
+  if (not Ok) or (Checklist.Kind <> lvArr) then Checklist := LynArr;
+
+  Result := LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('id'), LynInt(T.GetInt('id', 0)),
+    LynStr('code'), LynStr(T.GetStr('code', '')),
+    LynStr('project_id'), LynInt(T.GetInt('project_id', 0)),
+    LynStr('column_id'), LynInt(T.GetInt('column_id', 0)),
+    LynStr('sprint_id'), LynInt(T.GetInt('sprint_id', 0)),
+    LynStr('title'), LynStr(T.GetStr('title', '')),
+    LynStr('description'), LynStr(T.GetStr('description', '')),
+    LynStr('priority'), LynStr(T.GetStr('priority', 'medium')),
+    LynStr('type'), LynStr(T.GetStr('type', 'feature')),
+    LynStr('story_points'), LynInt(T.GetInt('story_points', 3)),
+    LynStr('assignee_id'), LynInt(T.GetInt('assignee_id', 0)),
+    LynStr('due_date'), LynStr(T.GetStr('due_date', '')),
+    LynStr('labels'), LynStr(T.GetStr('labels', '')),
+    LynStr('checklist'), Checklist,
+    LynStr('comments'), Comments,
+    LynStr('attachments'), Attachments
+  ]);
+end;
+
+// @Rpc
+// @Permission('tasks.edit')
+function saveTaskDetail(taskId: Int64; const title, description: AnsiString; columnId, sprintId: Int64; const priority, taskType: AnsiString; storyPoints, assigneeId: Int64; const dueDate, labels: AnsiString): TLynVal;
+var
+  U, Task, ProjRow: TLynVal;
+  CleanTitle, CleanPrio, CleanType, CleanDue, ProjCode: AnsiString;
+  Pts: Int64;
+  SidVal, AidVal, DueVal: TLynVal;
+begin
+  U := CurrentUser;
+  if U.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please sign in first.')]));
+  Task := DbOne('SELECT * FROM tasks WHERE id = ?', [LynInt(taskId)]);
+  if Task.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Task not found.')]));
+
+  CleanTitle := Trim(title);
+  if Length(CleanTitle) < 2 then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Title must be at least 2 characters.')]));
+
+  CleanPrio := LowerCase(Trim(priority));
+  if (CleanPrio <> 'urgent') and (CleanPrio <> 'high') and (CleanPrio <> 'medium') and (CleanPrio <> 'low') then
+    CleanPrio := 'medium';
+
+  CleanType := LowerCase(Trim(taskType));
+  if (CleanType <> 'feature') and (CleanType <> 'bug') and (CleanType <> 'chore') and (CleanType <> 'spike') then
+    CleanType := 'feature';
+
+  Pts := storyPoints;
+  if Pts < 0 then Pts := 0 else if Pts > 40 then Pts := 40;
+
+  if sprintId > 0 then SidVal := LynInt(sprintId) else SidVal := LynNull;
+  if assigneeId > 0 then AidVal := LynInt(assigneeId) else AidVal := LynNull;
+  CleanDue := Trim(dueDate);
+  if CleanDue <> '' then DueVal := LynStr(CleanDue) else DueVal := LynNull;
+
+  DbExec(
+    'UPDATE tasks SET title = ?, description = ?, column_id = ?, sprint_id = ?, priority = ?, type = ?, story_points = ?, assignee_id = ?, due_date = ?, labels = ?, updated_at = ? WHERE id = ?',
+    [LynStr(CleanTitle), LynStr(Trim(description)), LynInt(columnId), SidVal, LynStr(CleanPrio), LynStr(CleanType), LynInt(Pts), AidVal, DueVal, LynStr(Trim(labels)), LynInt(KanbanNowUnix), LynInt(taskId)]
+  );
+
+  KanbanLogActivity(Task.GetInt('project_id', 1), taskId, U.GetStr('name', 'Member'), 'updated_task', 'Updated ' + Task.GetStr('code', '') + ' (' + CleanTitle + ')');
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(Task.GetInt('project_id', 1))]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('board'), loadKanbanBoard(ProjCode)]);
+end;
+
+// @Rpc
+// @Permission('tasks.delete')
+function deleteKanbanTask(taskId: Int64): TLynVal;
+var
+  U, Task, ProjRow: TLynVal;
+  ProjCode: AnsiString;
+begin
+  U := CurrentUser;
+  if U.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please sign in first.')]));
+  if not IsLeadUser(U) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Admin or Lead role required to delete tasks.')]));
+
+  Task := DbOne('SELECT * FROM tasks WHERE id = ?', [LynInt(taskId)]);
+  if Task.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Task not found.')]));
+
+  LynDbInstance.BeginTx;
+  try
+    DbExec('DELETE FROM task_checklists WHERE task_id = ?', [LynInt(taskId)]);
+    DbExec('DELETE FROM task_comments WHERE task_id = ?', [LynInt(taskId)]);
+    DbExec('DELETE FROM task_attachments WHERE task_id = ?', [LynInt(taskId)]);
+    DbExec('DELETE FROM tasks WHERE id = ?', [LynInt(taskId)]);
+    LynDbInstance.CommitTx;
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+
+  KanbanLogActivity(Task.GetInt('project_id', 1), 0, U.GetStr('name', 'Lead'), 'deleted_task', 'Deleted ' + Task.GetStr('code', '') + ' (' + Task.GetStr('title', '') + ')');
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(Task.GetInt('project_id', 1))]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('board'), loadKanbanBoard(ProjCode)]);
+end;
+
+procedure SyncTaskChecklistTable(TaskId: Int64; const Items: TLynVal);
+var
+  I: SizeInt;
+begin
+  DbExec('DELETE FROM task_checklists WHERE task_id = ?', [LynInt(TaskId)]);
+  for I := 0 to Items.Len - 1 do
+    DbExec(
+      'INSERT INTO task_checklists (task_id, text, done, position) VALUES (?, ?, ?, ?)',
+      [LynInt(TaskId), LynStr(Items.At[I].GetStr('text', '')), LynInt(Ord(Items.At[I].GetBool('done', False))), LynInt((I + 1) * 10)]
+    );
+end;
+
+// @Rpc
+// @Permission('tasks.edit')
+function addChecklistItem(taskId: Int64; const text: AnsiString): TLynVal;
+var
+  U, Task, Items, ProjRow: TLynVal;
+  CleanText, ProjCode: AnsiString;
+  Ok: Boolean;
+begin
+  U := CurrentUser;
+  if U.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please sign in first.')]));
+  CleanText := Trim(text);
+  if CleanText = '' then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Subtask text is required.')]));
+  Task := DbOne('SELECT * FROM tasks WHERE id = ?', [LynInt(taskId)]);
+  if Task.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Task not found.')]));
+
+  Items := LynJsonDecode(Task.GetStr('checklist_json', '[]'), Ok);
+  if (not Ok) or (Items.Kind <> lvArr) then Items := LynArr;
+  Items.Push(LynObj([LynStr('text'), LynStr(CleanText), LynStr('done'), LynBool(False)]));
+
+  DbExec('UPDATE tasks SET checklist_json = ?, updated_at = ? WHERE id = ?', [LynStr(Items.ToJson), LynInt(KanbanNowUnix), LynInt(taskId)]);
+  SyncTaskChecklistTable(taskId, Items);
+  KanbanLogActivity(Task.GetInt('project_id', 1), taskId, U.GetStr('name', 'Member'), 'checklist', 'Added subtask to ' + Task.GetStr('code', ''));
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(Task.GetInt('project_id', 1))]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('checklist'), Items, LynStr('board'), loadKanbanBoard(ProjCode)]);
+end;
+
+// @Rpc
+// @Permission('tasks.edit')
+function toggleChecklistItem(taskId, idx: Int64): TLynVal;
+var
+  U, Task, Items, Item, ProjRow: TLynVal;
+  ProjCode: AnsiString;
+  Ok: Boolean;
+begin
+  U := CurrentUser;
+  if U.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please sign in first.')]));
+  Task := DbOne('SELECT * FROM tasks WHERE id = ?', [LynInt(taskId)]);
+  if Task.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Task not found.')]));
+
+  Items := LynJsonDecode(Task.GetStr('checklist_json', '[]'), Ok);
+  if (not Ok) or (Items.Kind <> lvArr) then Items := LynArr;
+  if (idx >= 0) and (idx < Items.Len) then
+  begin
+    Item := Items.At[idx].Clone;
+    Item['done'] := LynBool(not Item.GetBool('done', False));
+    Items.At[idx] := Item;
+    DbExec('UPDATE tasks SET checklist_json = ?, updated_at = ? WHERE id = ?', [LynStr(Items.ToJson), LynInt(KanbanNowUnix), LynInt(taskId)]);
+    SyncTaskChecklistTable(taskId, Items);
+  end;
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(Task.GetInt('project_id', 1))]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('checklist'), Items, LynStr('board'), loadKanbanBoard(ProjCode)]);
+end;
+
+// @Rpc
+// @Permission('tasks.edit')
+function deleteChecklistItem(taskId, idx: Int64): TLynVal;
+var
+  U, Task, Items, NextItems, ProjRow: TLynVal;
+  I: SizeInt;
+  ProjCode: AnsiString;
+  Ok: Boolean;
+begin
+  U := CurrentUser;
+  if U.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please sign in first.')]));
+  Task := DbOne('SELECT * FROM tasks WHERE id = ?', [LynInt(taskId)]);
+  if Task.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Task not found.')]));
+
+  Items := LynJsonDecode(Task.GetStr('checklist_json', '[]'), Ok);
+  if (not Ok) or (Items.Kind <> lvArr) then Items := LynArr;
+  NextItems := LynArr;
+  for I := 0 to Items.Len - 1 do
+    if I <> idx then NextItems.Push(Items.At[I]);
+
+  DbExec('UPDATE tasks SET checklist_json = ?, updated_at = ? WHERE id = ?', [LynStr(NextItems.ToJson), LynInt(KanbanNowUnix), LynInt(taskId)]);
+  SyncTaskChecklistTable(taskId, NextItems);
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(Task.GetInt('project_id', 1))]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('checklist'), NextItems, LynStr('board'), loadKanbanBoard(ProjCode)]);
+end;
+
+// @Rpc
+// @Auth
+function addTaskComment(taskId: Int64; const body: AnsiString): TLynVal;
+var
+  U, Task, Detail, ProjRow: TLynVal;
+  CleanBody, ProjCode: AnsiString;
+begin
+  U := CurrentUser;
+  if U.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please sign in first.')]));
+  CleanBody := Trim(body);
+  if CleanBody = '' then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Comment cannot be empty.')]));
+  Task := DbOne('SELECT * FROM tasks WHERE id = ?', [LynInt(taskId)]);
+  if Task.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Task not found.')]));
+
+  DbExec(
+    'INSERT INTO task_comments (task_id, user_id, body, created_at) VALUES (?, ?, ?, ?)',
+    [LynInt(taskId), LynInt(U.GetInt('id', 1)), LynStr(CleanBody), LynInt(KanbanNowUnix)]
+  );
+  KanbanLogActivity(Task.GetInt('project_id', 1), taskId, U.GetStr('name', 'Member'), 'commented', 'Commented on ' + Task.GetStr('code', ''));
+  Detail := getTaskDetail(taskId);
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(Task.GetInt('project_id', 1))]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('comments'), Detail['comments'], LynStr('board'), loadKanbanBoard(ProjCode)]);
+end;
+
+// @Rpc
+// @Permission('board.manage_columns')
+function saveBoardColumn(projectId, columnId: Int64; const name, color: AnsiString; wipLimit: Int64): TLynVal;
+var
+  U, MaxRow, ProjRow: TLynVal;
+  CleanName, HexColor, Slug, ProjCode: AnsiString;
+  Wip, NewId, I: Int64;
+begin
+  U := CurrentUser;
+  if U.IsNull or (not IsLeadUser(U)) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Admin or Lead role required to manage columns.')]));
+  CleanName := Trim(name);
+  if Length(CleanName) < 2 then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Column name must be at least 2 characters.')]));
+
+  HexColor := Trim(color);
+  if (Length(HexColor) <> 7) or (HexColor[1] <> '#') then HexColor := '#6366f1';
+  Wip := wipLimit;
+  if Wip < 0 then Wip := 0 else if Wip > 50 then Wip := 50;
+
+  if columnId > 0 then
+  begin
+    DbExec('UPDATE columns SET name = ?, color = ?, wip_limit = ? WHERE id = ?', [LynStr(CleanName), LynStr(HexColor), LynInt(Wip), LynInt(columnId)]);
+    KanbanLogActivity(projectId, 0, U.GetStr('name', 'Lead'), 'updated_column', 'Updated column ''' + CleanName + ''' (WIP ' + IntToStr(Wip) + ')');
+    NewId := columnId;
+  end
+  else
+  begin
+    MaxRow := DbOne('SELECT position FROM columns WHERE project_id = ? ORDER BY position DESC LIMIT 1', [LynInt(projectId)]);
+    Slug := '';
+    for I := 1 to Length(CleanName) do
+      if CleanName[I] in ['a'..'z', 'A'..'Z', '0'..'9'] then Slug := Slug + LowerCase(CleanName[I])
+      else Slug := Slug + '_';
+    Slug := Slug + '_' + LynRandomHex(2);
+    NewId := DbInsert(
+      'INSERT INTO columns (project_id, slug, name, color, wip_limit, position, is_done) VALUES (?, ?, ?, ?, ?, ?, 0)',
+      [LynInt(projectId), LynStr(Slug), LynStr(CleanName), LynStr(HexColor), LynInt(Wip), LynInt(MaxRow.GetInt('position', 0) + 10)]
+    );
+    KanbanLogActivity(projectId, 0, U.GetStr('name', 'Lead'), 'created_column', 'Added board column ''' + CleanName + '''');
+  end;
+
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(projectId)]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('id'), LynInt(NewId), LynStr('board'), loadKanbanBoard(ProjCode)]);
+end;
+
+// @Rpc
+// @Auth
+function loadSprintsOverview(const projectCode: AnsiString): TLynVal;
+var
+  Board, Proj, DoneMap, TasksBySprint, Backlog, SprintsOut, S, T, Items, Arr: TLynVal;
+  I, J, Sid, TotalPts, DonePts, Pct: Int64;
+  SidKey: AnsiString;
+begin
+  Board := loadKanbanBoard(projectCode);
+  Proj := Board['project'];
+  if Proj.IsNull then
+    Exit(LynObj([LynStr('project'), LynNull, LynStr('projects'), LynArr, LynStr('sprints'), LynArr, LynStr('backlog'), LynArr, LynStr('activeSprintId'), LynInt(0)]));
+
+  DoneMap := LynObj;
+  for I := 0 to Board['columns'].Len - 1 do
+    if Board['columns'].At[I].GetBool('is_done', False) then
+      DoneMap[IntToStr(Board['columns'].At[I].GetInt('id', 0))] := LynBool(True);
+
+  TasksBySprint := LynObj;
+  Backlog := LynArr;
+  for I := 0 to Board['tasks'].Len - 1 do
+  begin
+    T := Board['tasks'].At[I].Clone;
+    T['is_done'] := LynBool(DoneMap.GetBool(IntToStr(T.GetInt('column_id', 0)), False));
+    Sid := T.GetInt('sprint_id', 0);
+    if Sid > 0 then
+    begin
+      SidKey := IntToStr(Sid);
+      if TasksBySprint.Has(SidKey) then Arr := TasksBySprint[SidKey] else Arr := LynArr;
+      Arr.Push(T);
+      TasksBySprint[SidKey] := Arr;
+    end
+    else
+      Backlog.Push(T);
+  end;
+
+  SprintsOut := LynArr;
+  for I := 0 to Board['sprints'].Len - 1 do
+  begin
+    S := Board['sprints'].At[I].Clone;
+    SidKey := IntToStr(S.GetInt('id', 0));
+    if TasksBySprint.Has(SidKey) then Items := TasksBySprint[SidKey] else Items := LynArr;
+    TotalPts := 0;
+    DonePts := 0;
+    for J := 0 to Items.Len - 1 do
+    begin
+      TotalPts := TotalPts + Items.At[J].GetInt('story_points', 0);
+      if Items.At[J].GetBool('is_done', False) then
+        DonePts := DonePts + Items.At[J].GetInt('story_points', 0);
+    end;
+    if TotalPts > 0 then Pct := Round((DonePts / TotalPts) * 100) else Pct := 0;
+    S['tasks'] := Items;
+    S['total_pts'] := LynInt(TotalPts);
+    S['done_pts'] := LynInt(DonePts);
+    S['pct'] := LynInt(Pct);
+    SprintsOut.Push(S);
+  end;
+
+  Result := LynObj([
+    LynStr('project'), Proj,
+    LynStr('projects'), Board['projects'],
+    LynStr('sprints'), SprintsOut,
+    LynStr('backlog'), Backlog,
+    LynStr('activeSprintId'), Board['activeSprintId']
+  ]);
+end;
+
+// @Rpc
+// @Permission('tasks.edit')
+function assignTaskSprint(taskId, sprintId: Int64): TLynVal;
+var
+  U, Task, SidVal, ProjRow: TLynVal;
+  Msg, ProjCode: AnsiString;
+begin
+  U := CurrentUser;
+  if U.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please sign in first.')]));
+  Task := DbOne('SELECT * FROM tasks WHERE id = ?', [LynInt(taskId)]);
+  if Task.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Task not found.')]));
+
+  if sprintId > 0 then SidVal := LynInt(sprintId) else SidVal := LynNull;
+  DbExec('UPDATE tasks SET sprint_id = ?, updated_at = ? WHERE id = ?', [SidVal, LynInt(KanbanNowUnix), LynInt(taskId)]);
+  if sprintId > 0 then
+    Msg := 'Moved ' + Task.GetStr('code', '') + ' into sprint #' + IntToStr(sprintId)
+  else
+    Msg := 'Moved ' + Task.GetStr('code', '') + ' to backlog';
+  KanbanLogActivity(Task.GetInt('project_id', 1), taskId, U.GetStr('name', 'Member'), 'sprint_move', Msg);
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(Task.GetInt('project_id', 1))]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('overview'), loadSprintsOverview(ProjCode)]);
+end;
+
+// @Rpc
+// @Auth
+function createSprint(projectId: Int64; const name, goal, startDate, endDate: AnsiString): TLynVal;
+var
+  U, ProjRow: TLynVal;
+  CleanName, ProjCode: AnsiString;
+  NewId: Int64;
+begin
+  U := CurrentUser;
+  if U.IsNull or (not IsLeadUser(U)) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Admin or Lead role required to create sprints.')]));
+  CleanName := Trim(name);
+  if Length(CleanName) < 2 then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sprint name is required.')]));
+  if (Trim(startDate) = '') or (Trim(endDate) = '') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Start and end dates are required.')]));
+
+  NewId := DbInsert(
+    'INSERT INTO sprints (project_id, name, goal, start_date, end_date, status) VALUES (?, ?, ?, ?, ?, ''planned'')',
+    [LynInt(projectId), LynStr(CleanName), LynStr(Trim(goal)), LynStr(Trim(startDate)), LynStr(Trim(endDate))]
+  );
+  KanbanLogActivity(projectId, 0, U.GetStr('name', 'Lead'), 'created_sprint', 'Planned sprint ''' + CleanName + '''');
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(projectId)]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('id'), LynInt(NewId), LynStr('overview'), loadSprintsOverview(ProjCode)]);
+end;
+
+// @Rpc
+// @Auth
+function transitionSprint(sprintId: Int64; const status: AnsiString): TLynVal;
+var
+  U, Sprint, DoneCols, NextSprint, SprintTasks, ProjRow, NextIdVal: TLynVal;
+  Pid, RolledOver, I, J: Int64;
+  IsDone: Boolean;
+  Summary, ProjCode: AnsiString;
+begin
+  U := CurrentUser;
+  if U.IsNull or (not IsLeadUser(U)) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Admin or Lead role required to change sprint status.')]));
+  Sprint := DbOne('SELECT * FROM sprints WHERE id = ?', [LynInt(sprintId)]);
+  if Sprint.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sprint not found.')]));
+
+  Pid := Sprint.GetInt('project_id', 1);
+  RolledOver := 0;
+
+  LynDbInstance.BeginTx;
+  try
+    if status = 'active' then
+    begin
+      DbExec('UPDATE sprints SET status = ''completed'' WHERE project_id = ? AND status = ''active''', [LynInt(Pid)]);
+      DbExec('UPDATE sprints SET status = ''active'' WHERE id = ?', [LynInt(sprintId)]);
+    end
+    else if status = 'completed' then
+    begin
+      DbExec('UPDATE sprints SET status = ''completed'' WHERE id = ?', [LynInt(sprintId)]);
+      DoneCols := DbQuery('SELECT id FROM columns WHERE project_id = ? AND is_done = 1', [LynInt(Pid)]);
+      NextSprint := DbOne('SELECT id FROM sprints WHERE project_id = ? AND status = ''planned'' ORDER BY id ASC LIMIT 1', [LynInt(Pid)]);
+      if NextSprint.IsNull then NextIdVal := LynNull else NextIdVal := LynInt(NextSprint.GetInt('id', 0));
+      SprintTasks := DbQuery('SELECT id, column_id FROM tasks WHERE sprint_id = ?', [LynInt(sprintId)]);
+      for I := 0 to SprintTasks.Len - 1 do
+      begin
+        IsDone := False;
+        for J := 0 to DoneCols.Len - 1 do
+          if DoneCols.At[J].GetInt('id', 0) = SprintTasks.At[I].GetInt('column_id', 0) then
+          begin
+            IsDone := True;
+            Break;
+          end;
+        if not IsDone then
+        begin
+          DbExec('UPDATE tasks SET sprint_id = ?, updated_at = ? WHERE id = ?', [NextIdVal, LynInt(KanbanNowUnix), LynInt(SprintTasks.At[I].GetInt('id', 0))]);
+          Inc(RolledOver);
+        end;
+      end;
+    end;
+    LynDbInstance.CommitTx;
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+
+  Summary := 'Marked ''' + Sprint.GetStr('name', '') + ''' as ' + status;
+  if RolledOver > 0 then
+    Summary := Summary + ' (' + IntToStr(RolledOver) + ' unfinished rolled over)';
+  KanbanLogActivity(Pid, 0, U.GetStr('name', 'Lead'), 'sprint_' + status, Summary);
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(Pid)]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('status'), LynStr(status),
+    LynStr('rolledOver'), LynInt(RolledOver),
+    LynStr('overview'), loadSprintsOverview(ProjCode)
+  ]);
+end;
+
+// @Rpc
+// @Auth
+function loadTeamWorkload: TLynVal;
+var
+  Users, DoneCols, DoneMap, Tasks, StatsMap, MembersOut, U, T, St, Mails, LastMail: TLynVal;
+  I, Aid, Pts, Cap, Pct, BarPct, UnassignedCnt, UnassignedPts: Int64;
+  IsDone: Boolean;
+  UidKey, StatusStr, LastDigest: AnsiString;
+begin
+  Users := DemoUsers;
+  DoneCols := DbQuery('SELECT id FROM columns WHERE is_done = 1');
+  DoneMap := LynObj;
+  for I := 0 to DoneCols.Len - 1 do
+    DoneMap[IntToStr(DoneCols.At[I].GetInt('id', 0))] := LynBool(True);
+
+  StatsMap := LynObj;
+  for I := 0 to Users.Len - 1 do
+    StatsMap[IntToStr(Users.At[I].GetInt('id', 0))] := LynObj([
+      LynStr('open_tasks'), LynInt(0),
+      LynStr('open_pts'), LynInt(0),
+      LynStr('done_pts'), LynInt(0),
+      LynStr('urgent'), LynInt(0),
+      LynStr('bugs'), LynInt(0)
+    ]);
+
+  Tasks := DbQuery('SELECT * FROM tasks');
+  UnassignedCnt := 0;
+  UnassignedPts := 0;
+
+  for I := 0 to Tasks.Len - 1 do
+  begin
+    T := Tasks.At[I];
+    Aid := T.GetInt('assignee_id', 0);
+    IsDone := DoneMap.GetBool(IntToStr(T.GetInt('column_id', 0)), False);
+    Pts := T.GetInt('story_points', 0);
+    UidKey := IntToStr(Aid);
+    if (Aid = 0) or (not StatsMap.Has(UidKey)) then
+    begin
+      if not IsDone then
+      begin
+        Inc(UnassignedCnt);
+        UnassignedPts := UnassignedPts + Pts;
+      end;
+      Continue;
+    end;
+    St := StatsMap[UidKey];
+    if IsDone then
+      St['done_pts'] := LynInt(St.GetInt('done_pts', 0) + Pts)
+    else
+    begin
+      St['open_tasks'] := LynInt(St.GetInt('open_tasks', 0) + 1);
+      St['open_pts'] := LynInt(St.GetInt('open_pts', 0) + Pts);
+      if T.GetStr('priority', '') = 'urgent' then
+        St['urgent'] := LynInt(St.GetInt('urgent', 0) + 1);
+      if T.GetStr('type', '') = 'bug' then
+        St['bugs'] := LynInt(St.GetInt('bugs', 0) + 1);
+    end;
+    StatsMap[UidKey] := St;
+  end;
+
+  MembersOut := LynArr;
+  for I := 0 to Users.Len - 1 do
+  begin
+    U := Users.At[I].Clone;
+    St := StatsMap[IntToStr(U.GetInt('id', 0))];
+    Cap := U.GetInt('capacity_pts', 20);
+    if Cap < 1 then Cap := 1;
+    Pct := Round((St.GetInt('open_pts', 0) / Cap) * 100);
+    if Pct > 100 then BarPct := 100 else BarPct := Pct;
+    if Pct > 100 then StatusStr := 'overloaded'
+    else if Pct >= 75 then StatusStr := 'optimal'
+    else StatusStr := 'available';
+
+    U['open_tasks'] := St['open_tasks'];
+    U['open_pts'] := St['open_pts'];
+    U['done_pts'] := St['done_pts'];
+    U['urgent'] := St['urgent'];
+    U['bugs'] := St['bugs'];
+    U['utilization_pct'] := LynInt(Pct);
+    U['bar_pct'] := LynInt(BarPct);
+    U['status'] := LynStr(StatusStr);
+    U['status_upper'] := LynStr(UpperCase(StatusStr));
+    MembersOut.Push(U);
+  end;
+
+  Mails := LynMailSent;
+  LastDigest := '';
+  if Mails.Len > 0 then
+  begin
+    LastMail := Mails.At[Mails.Len - 1];
+    LastDigest := 'To: ' + LastMail.GetStr('to', '') + #10 +
+                  'Subject: ' + LastMail.GetStr('subject', '') + #10 +
+                  'Sent: ' + LastMail.GetStr('sent_at', '') + #10#10 +
+                  LastMail.GetStr('body', '');
+  end;
+
+  Result := LynObj([
+    LynStr('members'), MembersOut,
+    LynStr('unassignedCount'), LynInt(UnassignedCnt),
+    LynStr('unassignedPts'), LynInt(UnassignedPts),
+    LynStr('sentDigestsCount'), LynInt(Mails.Len),
+    LynStr('lastDigest'), LynStr(LastDigest)
+  ]);
+end;
+
+// @Rpc
+// @Auth
+function sendSprintDigest(const recipientEmail: AnsiString): TLynVal;
+var
+  Actor, Team, M: TLynVal;
+  CleanEmail, Body: AnsiString;
+  I: SizeInt;
+  SB: TStringBuilder;
+begin
+  Actor := CurrentUser;
+  if Actor.IsNull or (not IsLeadUser(Actor)) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Admin or Lead role required to send digests.')]));
+  CleanEmail := Trim(recipientEmail);
+  if (CleanEmail = '') or (Pos('@', CleanEmail) <= 1) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please enter a valid recipient email.')]));
+
+  Team := loadTeamWorkload;
+  SB := TStringBuilder.Create(512);
+  try
+    SB.Append('SprintFlow Team Workload Digest (triggered by ' + Actor.GetStr('name', 'Lead') + '):' + #10#10);
+    for I := 0 to Team['members'].Len - 1 do
+    begin
+      M := Team['members'].At[I];
+      SB.Append('- ' + M.GetStr('name', '') + ' (' + M.GetStr('title', '') + '): ' +
+        IntToStr(M.GetInt('open_pts', 0)) + '/' + IntToStr(M.GetInt('capacity_pts', 0)) + ' pts (' +
+        IntToStr(M.GetInt('utilization_pct', 0)) + '%) · ' + IntToStr(M.GetInt('open_tasks', 0)) + ' open tasks' + #10);
+    end;
+    SB.Append(#10 + 'Unassigned backlog/sprint tasks: ' + IntToStr(Team.GetInt('unassignedCount', 0)) +
+      ' (' + IntToStr(Team.GetInt('unassignedPts', 0)) + ' pts)');
+    Body := SB.ToString;
+  finally
+    SB.Free;
+  end;
+
+  LynMailSend(CleanEmail, 'SprintFlow Workload Digest — ' + FormatDateTime('mmm d, yyyy', Date), Body, 'digest@sprintflow.io');
+  KanbanLogActivity(1, 0, Actor.GetStr('name', 'Lead'), 'sent_digest', 'Delivered sprint workload digest email to ' + CleanEmail);
+  Result := LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('to'), LynStr(CleanEmail),
+    LynStr('team'), loadTeamWorkload
+  ]);
+end;
+
+function FormatJobRow(const J: TLynVal): TLynVal;
+var
+  OutObj: TLynVal;
+  St: AnsiString;
+begin
+  if J.IsNull then Exit(LynNull);
+  OutObj := J.Clone;
+  St := OutObj.GetStr('status', 'pending');
+  OutObj['status_upper'] := LynStr(UpperCase(St));
+  OutObj['summary'] := LynStr(OutObj['result'].GetStr('summary', ''));
+  OutObj['download_url'] := LynStr(OutObj['result'].GetStr('downloadUrl', ''));
+  Result := OutObj;
+end;
+
+// @Rpc
+// @Auth
+function listKanbanJobs: TLynVal;
+var
+  U, AllJobs, Mine, J, Prog: TLynVal;
+  I: SizeInt;
+  UidStr, Own: AnsiString;
+begin
+  U := CurrentUser;
+  if U.IsNull then Exit(LynArr);
+  UidStr := IntToStr(U.GetInt('id', 0));
+  AllJobs := LynQueueList(30);
+  Mine := LynArr;
+  for I := 0 to AllJobs.Len - 1 do
+  begin
+    J := AllJobs.At[I];
+    Own := J.GetStr('owner_id', '');
+    if (Own = UidStr) or (LowerCase(U.GetStr('role', '')) = 'admin') then
+    begin
+      Prog := LynQueueProgress(J.GetInt('id', 0));
+      if not Prog.IsNull then Mine.Push(FormatJobRow(Prog));
+    end;
+  end;
+  Result := Mine;
+end;
+
+// @Rpc
+// @Auth
+function getJobStatus(jobId: Int64): TLynVal;
+var
+  U, Prog: TLynVal;
+  UidStr, Own: AnsiString;
+begin
+  U := CurrentUser;
+  if U.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Prog := LynQueueProgress(jobId);
+  if Prog.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Job not found.')]));
+  UidStr := IntToStr(U.GetInt('id', 0));
+  Own := Prog.GetStr('owner_id', '');
+  if (Own <> UidStr) and (LowerCase(U.GetStr('role', '')) <> 'admin') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Job not found.')]));
+  Result := FormatJobRow(Prog);
+  Result['ok'] := LynBool(True);
+end;
+
+// @Rpc
+// @Permission('insights.view')
+function loadInsights(const projectCode: AnsiString): TLynVal;
+var
+  Board, Proj, PrioArr, TypeArr, ActsRaw, ActsOut, SnapsRaw, SnapsOut, SchedRaw, SchedOut: TLynVal;
+  Pid, Total, I, Cnt, Pct, DonePts, TotalPts: Int64;
+  U_cnt, H_cnt, M_cnt, L_cnt: Int64;
+  F_cnt, B_cnt, C_cnt, S_cnt: Int64;
+  Prio, TType, DescText: AnsiString;
+  Row: TLynVal;
+begin
+  Board := loadKanbanBoard(projectCode);
+  Proj := Board['project'];
+  if Proj.IsNull then Pid := 1 else Pid := Proj.GetInt('id', 1);
+
+  U_cnt := 0; H_cnt := 0; M_cnt := 0; L_cnt := 0;
+  F_cnt := 0; B_cnt := 0; C_cnt := 0; S_cnt := 0;
+
+  for I := 0 to Board['tasks'].Len - 1 do
+  begin
+    Prio := Board['tasks'].At[I].GetStr('priority', 'medium');
+    if Prio = 'urgent' then Inc(U_cnt)
+    else if Prio = 'high' then Inc(H_cnt)
+    else if Prio = 'medium' then Inc(M_cnt)
+    else Inc(L_cnt);
+
+    TType := Board['tasks'].At[I].GetStr('type', 'feature');
+    if TType = 'feature' then Inc(F_cnt)
+    else if TType = 'bug' then Inc(B_cnt)
+    else if TType = 'chore' then Inc(C_cnt)
+    else Inc(S_cnt);
+  end;
+
+  Total := Board['tasks'].Len;
+  if Total < 1 then Total := 1;
+
+  PrioArr := LynArr([
+    LynObj([LynStr('key'), LynStr('urgent'), LynStr('label'), LynStr('Urgent'), LynStr('count'), LynInt(U_cnt), LynStr('pct'), LynInt(Round((U_cnt / Total) * 100))]),
+    LynObj([LynStr('key'), LynStr('high'), LynStr('label'), LynStr('High'), LynStr('count'), LynInt(H_cnt), LynStr('pct'), LynInt(Round((H_cnt / Total) * 100))]),
+    LynObj([LynStr('key'), LynStr('medium'), LynStr('label'), LynStr('Medium'), LynStr('count'), LynInt(M_cnt), LynStr('pct'), LynInt(Round((M_cnt / Total) * 100))]),
+    LynObj([LynStr('key'), LynStr('low'), LynStr('label'), LynStr('Low'), LynStr('count'), LynInt(L_cnt), LynStr('pct'), LynInt(Round((L_cnt / Total) * 100))])
+  ]);
+
+  TypeArr := LynArr([
+    LynObj([LynStr('key'), LynStr('feature'), LynStr('label'), LynStr('Feature'), LynStr('count'), LynInt(F_cnt), LynStr('pct'), LynInt(Round((F_cnt / Total) * 100))]),
+    LynObj([LynStr('key'), LynStr('bug'), LynStr('label'), LynStr('Bug'), LynStr('count'), LynInt(B_cnt), LynStr('pct'), LynInt(Round((B_cnt / Total) * 100))]),
+    LynObj([LynStr('key'), LynStr('chore'), LynStr('label'), LynStr('Chore'), LynStr('count'), LynInt(C_cnt), LynStr('pct'), LynInt(Round((C_cnt / Total) * 100))]),
+    LynObj([LynStr('key'), LynStr('spike'), LynStr('label'), LynStr('Spike'), LynStr('count'), LynInt(S_cnt), LynStr('pct'), LynInt(Round((S_cnt / Total) * 100))])
+  ]);
+
+  ActsOut := LynArr;
+  ActsRaw := DbQuery('SELECT * FROM activities WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT 20', [LynInt(Pid)]);
+  for I := 0 to ActsRaw.Len - 1 do
+  begin
+    Row := ActsRaw.At[I];
+    ActsOut.Push(LynObj([
+      LynStr('id'), LynInt(Row.GetInt('id', 0)),
+      LynStr('actor'), LynStr(Row.GetStr('actor_name', 'System')),
+      LynStr('action'), LynStr(Row.GetStr('action', '')),
+      LynStr('summary'), LynStr(Row.GetStr('summary', '')),
+      LynStr('at'), LynStr(KanbanFormatTs(Row.GetInt('created_at', 0)))
+    ]));
+  end;
+
+  SnapsOut := LynArr;
+  SnapsRaw := DbQuery('SELECT * FROM sprint_snapshots WHERE project_id = ? ORDER BY id DESC LIMIT 8', [LynInt(Pid)]);
+  for I := 0 to SnapsRaw.Len - 1 do
+  begin
+    Row := SnapsRaw.At[I];
+    DonePts := Row.GetInt('completed_pts', 0);
+    TotalPts := Row.GetInt('total_pts', 0);
+    if TotalPts > 0 then Pct := Round((DonePts / TotalPts) * 100) else Pct := 0;
+    SnapsOut.Push(LynObj([
+      LynStr('id'), LynInt(Row.GetInt('id', 0)),
+      LynStr('snapshot_date'), LynStr(Row.GetStr('snapshot_date', '')),
+      LynStr('remaining_pts'), LynInt(Row.GetInt('remaining_pts', 0)),
+      LynStr('completed_pts'), LynInt(DonePts),
+      LynStr('total_pts'), LynInt(TotalPts),
+      LynStr('pct'), LynInt(Pct)
+    ]));
+  end;
+
+  SchedRaw := LynScheduleList;
+  SchedOut := LynArr;
+  for I := 0 to SchedRaw.Len - 1 do
+  begin
+    Row := SchedRaw.At[I];
+    if Row.GetStr('name', '') = 'prune-live-events' then
+      DescText := 'Prune expired realtime live() cursor events'
+    else if Row.GetStr('name', '') = 'overdue-task-audit' then
+      DescText := 'Log weekday morning overdue-task audit'
+    else
+      DescText := 'Capture daily sprint burndown snapshot';
+    SchedOut.Push(LynObj([
+      LynStr('name'), LynStr(Row.GetStr('name', '')),
+      LynStr('expression'), LynStr(Row.GetStr('expr', '* * * * *')),
+      LynStr('description'), LynStr(DescText)
+    ]));
+  end;
+
+  Cnt := Board['tasks'].Len;
+  Result := LynObj([
+    LynStr('project'), Proj,
+    LynStr('projects'), Board['projects'],
+    LynStr('metrics'), Board['metrics'],
+    LynStr('totalTasks'), LynInt(Cnt),
+    LynStr('priorities'), PrioArr,
+    LynStr('types'), TypeArr,
+    LynStr('snapshots'), SnapsOut,
+    LynStr('activities'), ActsOut,
+    LynStr('recentJobs'), listKanbanJobs,
+    LynStr('scheduledTasks'), SchedOut
+  ]);
+end;
+
+// @Rpc
+// @Permission('insights.view')
+function captureSprintSnapshot(projectId: Int64): TLynVal;
+var
+  U, Snap, ProjRow: TLynVal;
+  ProjCode: AnsiString;
+begin
+  U := CurrentUser;
+  if U.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please sign in first.')]));
+  Snap := KanbanCaptureSnapshot(projectId, U.GetStr('name', 'Member'));
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(projectId)]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('snapshot'), Snap,
+    LynStr('insights'), loadInsights(ProjCode)
+  ]);
+end;
+
+// @Rpc
+// @Auth
+function dispatchAutoBalance(projectId: Int64): TLynVal;
+var
+  Actor, ProjRow: TLynVal;
+  JobId: Int64;
+  ProjCode: AnsiString;
+begin
+  Actor := CurrentUser;
+  if Actor.IsNull or (not IsLeadUser(Actor)) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Admin or Lead role required for auto-balance.')]));
+  JobId := LynQueueDispatch(
+    'auto_balance_sprint',
+    LynObj([LynStr('project_id'), LynInt(projectId), LynStr('actor'), LynStr(Actor.GetStr('name', 'Lead'))]),
+    IntToStr(Actor.GetInt('id', 0))
+  );
+  LynQueueWork(3);
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(projectId)]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('jobId'), LynInt(JobId),
+    LynStr('job'), FormatJobRow(LynQueueProgress(JobId)),
+    LynStr('overview'), loadSprintsOverview(ProjCode),
+    LynStr('jobs'), listKanbanJobs
+  ]);
+end;
+
+// @Rpc
+// @Permission('insights.export_csv')
+function dispatchProjectExport(projectId: Int64): TLynVal;
+var
+  Actor, ProjRow: TLynVal;
+  JobId: Int64;
+  ProjCode: AnsiString;
+begin
+  Actor := CurrentUser;
+  if Actor.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please sign in first.')]));
+  JobId := LynQueueDispatch(
+    'export_project_csv',
+    LynObj([LynStr('project_id'), LynInt(projectId), LynStr('actor'), LynStr(Actor.GetStr('name', 'Member'))]),
+    IntToStr(Actor.GetInt('id', 0))
+  );
+  LynQueueWork(3);
+  ProjRow := DbOne('SELECT code FROM projects WHERE id = ?', [LynInt(projectId)]);
+  ProjCode := StrUtils.IfThen(not ProjRow.IsNull, ProjRow.GetStr('code', 'SFL'), 'SFL');
+  Result := LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('jobId'), LynInt(JobId),
+    LynStr('job'), FormatJobRow(LynQueueProgress(JobId)),
+    LynStr('insights'), loadInsights(ProjCode),
+    LynStr('jobs'), listKanbanJobs
+  ]);
+end;
+
+// @Rpc
+// @Permission('tasks.edit')
+function dispatchCleanupJob(projectId: Int64): TLynVal;
+var
+  Actor: TLynVal;
+  JobId: Int64;
+begin
+  Actor := CurrentUser;
+  if Actor.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Please sign in first.')]));
+  JobId := LynQueueDispatch(
+    'cleanup_completed',
+    LynObj([LynStr('project_id'), LynInt(projectId), LynStr('actor'), LynStr(Actor.GetStr('name', 'Member'))]),
+    IntToStr(Actor.GetInt('id', 0))
+  );
+  LynQueueWork(3);
+  Result := LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('jobId'), LynInt(JobId),
+    LynStr('job'), FormatJobRow(LynQueueProgress(JobId)),
+    LynStr('jobs'), listKanbanJobs
+  ]);
+end;
+
+// @Rpc
+// @Permission('tasks.edit')
+function processKanbanJobs(maxJobs: Int64): TLynVal;
+var
+  Processed: Integer;
+  Cap: Integer;
+begin
+  Cap := Integer(maxJobs);
+  if Cap < 1 then Cap := 5;
+  Processed := LynQueueWork(Cap);
+  Result := LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('processed'), LynInt(Processed),
+    LynStr('jobs'), listKanbanJobs
+  ]);
+end;
+
+// @Rpc
+// @Permission('insights.run_cron')
+function triggerScheduledTasks: TLynVal;
+var
+  Actor: TLynVal;
+  TodayStr: AnsiString;
+  OverdueCnt: Int64;
+begin
+  Actor := CurrentUser;
+  if Actor.IsNull or (not IsLeadUser(Actor)) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Admin or Lead role required to trigger cron tasks.')]));
+  LynLiveClear;
+  TodayStr := FormatDateTime('yyyy-mm-dd', Date);
+  OverdueCnt := DbScalar(
+    'SELECT COUNT(*) FROM tasks t JOIN columns c ON c.id = t.column_id WHERE c.is_done = 0 AND t.due_date IS NOT NULL AND t.due_date <> '''' AND t.due_date < ?',
+    [LynStr(TodayStr)]
+  ).AsInt(0);
+  KanbanLogActivity(1, 0, Actor.GetStr('name', 'Lead'), 'cron_check', 'Manual cron run: overdue audit found ' + IntToStr(OverdueCnt) + ' task(s) past due');
+  KanbanCaptureSnapshot(1, Actor.GetStr('name', 'Lead'));
+  Result := LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('ran'), LynStr('prune-live-events, overdue-task-audit, sprint-snapshot'),
+    LynStr('insights'), loadInsights('SFL')
+  ]);
+end;

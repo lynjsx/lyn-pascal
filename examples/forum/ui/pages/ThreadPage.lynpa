@@ -1,0 +1,227 @@
+uses forum_format, forum_markdown, forum_users_notify, forum_search, forum_data, forum_auth, forum_ui, forum_comp_thread, forum_comp_post, forum_composer;
+
+// @Page('/t/:id::int')
+function ThreadPage(props: TLynVal): TLynNode;
+var
+  viewer, thread, posts, solution, participants, simRaw, related, categories, pollData: TLynVal;
+  id, firstUnread: Int64;
+  page, pages, i: Integer;
+  staff, suspended, locked, signedIn: Boolean;
+  reactions, flags: TLynVal;
+  firstBody, canonHref: AnsiString;
+begin
+  viewer := CurrentUser;
+  id := props.GetInt('id', 0);
+  page := Integer(props.GetInt('page', 0));
+  thread := ThreadView(id, viewer);
+  if thread.IsNull then LynPageNotFound;
+  RecordView(id, ViewerKey);
+
+  firstUnread := 0;
+  if (not viewer.IsNull) and (thread.GetInt('lastRead') > 0) and (thread.GetInt('lastRead') < thread.GetInt('maxNumber')) then
+    firstUnread := thread.GetInt('lastRead') + 1;
+
+  if page <= 0 then
+  begin
+    if firstUnread > 0 then page := Integer((firstUnread + 14) div 15)
+    else page := 1;
+  end;
+  pages := Integer(thread.GetInt('pages', 1));
+  if page < 1 then page := 1;
+  if page > pages then page := pages;
+
+  posts := ThreadPosts(thread, page, viewer);
+  if (not viewer.IsNull) and (posts.Len > 0) then
+    MarkRead(viewer.GetInt('id'), id, posts.At[posts.Len - 1].GetInt('number'));
+
+  staff := thread.GetBool('canModerate');
+  signedIn := not viewer.IsNull;
+  locked := thread.GetBool('locked');
+  suspended := signedIn and IsSuspended(viewer);
+
+  solution := LynNull;
+  if (not thread['solvedPostId'].IsNull) and (page = 1) then
+    solution := DbOne(
+      'SELECT p.id, p.number, p.body, u.display_name, u.username, u.hue FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = ?',
+      [LynInt(thread.GetInt('solvedPostId'))]
+    );
+
+  participants := DbQuery(
+    'SELECT u.username, u.display_name AS name, u.hue, COUNT(*) AS n FROM posts p JOIN users u ON u.id = p.user_id ' +
+    'WHERE p.thread_id = ? AND p.deleted_at IS NULL GROUP BY u.id ORDER BY n DESC LIMIT 12',
+    [LynInt(id)]
+  );
+
+  simRaw := SimilarThreads(thread.GetStr('title'), VisibleCategoryIds(viewer), 6);
+  related := LynArr;
+  for i := 0 to simRaw.Len - 1 do
+    if (simRaw.At[i].GetInt('id') <> id) and (related.Len < 5) then
+      related.Push(simRaw.At[i]);
+
+  if staff then categories := PostableCategories(viewer) else categories := LynArr;
+  if not thread['pollId'].IsNull then
+  begin
+    if signedIn then pollData := PollView(thread.GetInt('pollId'), viewer.GetInt('id'))
+    else pollData := PollView(thread.GetInt('pollId'), 0);
+  end
+  else
+    pollData := LynNull;
+
+  reactions := ForumReactions;
+  flags := FlagReasons;
+
+  LynPageTitle(thread.GetStr('title') + ' · ' + thread['category'].GetStr('name') + ' · Agora');
+  canonHref := '/t/' + IntToStr(id);
+  if page > 1 then canonHref := canonHref + '?page=' + IntToStr(page);
+  LynPageHead('<link rel="canonical" href="' + canonHref + '">');
+  if (posts.Len > 0) and (page = 1) then
+  begin
+    firstBody := ExcerptText(StripHtmlTags(posts.At[0].GetStr('html')), 155);
+    LynPageHead('<meta name="description" content="' + LynEscapeHtml(firstBody) + '">');
+    LynPageHead('<meta property="og:title" content="' + LynEscapeHtml(thread.GetStr('title')) + '">');
+  end;
+
+  Result := (
+    <div class="with-sidebar thread-page">
+      <div class="content">
+        <header class="thread-header">
+          <nav class="crumbs" aria-label="Breadcrumb">
+            <a href="/">Agora</a> ›
+            {if not thread['parentCategory'].IsNull then
+              <>
+                <a href={'/c/' + thread['parentCategory'].GetStr('slug')}>{thread['parentCategory']['name']}</a> ›
+              </>
+            else null}
+            <CategoryChip category={thread['category']} />
+          </nav>
+          <h1 class="thread-h1">
+            {if thread.GetBool('pinned') then <span title="Pinned">📌 </span> else null}
+            {if locked then <span title="Locked">🔒 </span> else null}
+            {thread['title']}
+            {if not thread['solvedPostId'].IsNull then <span class="solved-badge">✓ Solved</span> else null}
+          </h1>
+          <div class="thread-header-meta">
+            {map(thread['tags'], tg => <TagChip name={tg} />)}
+            <span class="muted">
+              Started by <a href={'/u/' + LowerCase(thread['author'].GetStr('username'))}>{thread['author']['name']}</a>{' '}
+              <When ts={thread['createdAt']} /> · {PluralStr(thread.GetInt('replies'), 'reply', 'replies')} · {ShortNum(thread.GetInt('views'))} views
+            </span>
+          </div>
+          {if thread.GetBool('deleted') then
+            <div class="notice notice-danger">This thread is deleted. Only staff can see it.</div>
+          else null}
+          {if signedIn then
+            <ThreadTools
+              threadId={id}
+              title={thread['title']}
+              tags={thread['tags']}
+              subscription={thread['subscription']}
+              staff={staff}
+              isAuthor={thread['isAuthor']}
+              pinned={thread['pinned']}
+              locked={locked}
+              categoryId={thread['category']['id']}
+              categories={categories}
+              canDelete={staff or (thread.GetBool('isAuthor') and (thread.GetInt('replies') = 0))}
+            />
+          else null}
+        </header>
+
+        {if pages > 1 then <Pagination page={page} pages={pages} base={'/t/' + IntToStr(id)} /> else null}
+
+        <div class="posts">
+          {map(posts, p =>
+            <>
+              <PostCard
+                post={p}
+                thread={thread}
+                viewer={viewer}
+                reactionChoices={reactions}
+                flagReasons={flags}
+                firstUnread={p.GetInt('number') = firstUnread}
+              />
+              {if p.GetBool('isFirst') and (not pollData.IsNull) then
+                <PollWidget initial={pollData} signedIn={signedIn} canClose={staff or thread.GetBool('isAuthor')} />
+              else null}
+              {if p.GetBool('isFirst') and (not solution.IsNull) then
+                <a class="solution-summary" href={'/p/' + IntToStr(solution.GetInt('id'))}>
+                  <span class="solution-summary-head">
+                    ✓ Solution by <Avatar name={solution['display_name']} hue={solution['hue']} size="xs" /> {solution['display_name']} · post #{solution['number']}
+                  </span>
+                  <span class="solution-summary-text">{ExcerptText(solution.GetStr('body'), 260)}</span>
+                  <span class="solution-summary-jump">Jump to the answer ↓</span>
+                </a>
+              else null}
+            </>
+          )}
+        </div>
+
+        {if pages > 1 then <Pagination page={page} pages={pages} base={'/t/' + IntToStr(id)} /> else null}
+
+        <LiveBanner threadId={id} lastNumber={thread['maxNumber']} lastPage={pages} />
+
+        {if not signedIn then
+          <div class="composer composer-guest" id="reply">
+            <p><strong>Join the conversation.</strong> <a href={'/login?next=/t/' + IntToStr(id)}>Sign in</a> or <a href="/signup">create an account</a> to reply.</p>
+          </div>
+        else if locked and (not staff) then
+          <div class="composer composer-locked" id="reply">🔒 This thread is locked. New replies are closed.</div>
+        else if suspended then
+          <div class="composer composer-locked" id="reply">Your account is suspended, so you can’t reply right now.</div>
+        else
+          <Composer threadId={id} trust={viewer.GetInt('trust_level')} title={thread['title']} />}
+      </div>
+
+      <aside class="sidebar">
+        <section class="side-card">
+          <h2>In this thread</h2>
+          <div class="timeline">
+            <div><strong>{thread['maxNumber']}</strong> posts</div>
+            <div><strong>{participants.Len}</strong> people</div>
+            <div><strong>{ShortNum(thread.GetInt('views'))}</strong> views</div>
+          </div>
+          <ul class="participant-list">
+            {map(participants, u =>
+              <li>
+                <Avatar name={u['name']} hue={u['hue']} size="xs" username={u['username']} />{' '}
+                <a href={'/u/' + LowerCase(u.GetStr('username'))}>{u['name']}</a>{' '}
+                <span class="muted">{u['n']}</span>
+              </li>
+            )}
+          </ul>
+          <p class="muted small">Last post <When ts={thread['lastPostAt']} /></p>
+        </section>
+        {if related.Len > 0 then
+          <section class="side-card">
+            <h2>Related</h2>
+            <ul class="related">
+              {map(related, rt =>
+                <li>
+                  <a href={'/t/' + str(rt['id'])}>{rt['title']}</a>{' '}
+                  <span class="muted">{if rt.GetBool('solved') then '✓ · ' else ''}{rt['replies']}</span>
+                </li>
+              )}
+            </ul>
+          </section>
+        else null}
+        <section class="side-card shortcuts">
+          <h2>Formatting</h2>
+          <p class="small muted">
+            <code>**bold**</code> <code>*italic*</code> <code>`code`</code> <code>```lang</code> <code>&gt; quote</code> <code>||spoiler||</code> <code>@name</code> <code>:tada:</code>
+          </p>
+        </section>
+      </aside>
+    </div>
+  );
+end;
+
+// @Page('/p/:id::int')
+function PostLink(props: TLynVal): TLynNode;
+var
+  loc: TLynVal;
+begin
+  loc := PostLocation(props.GetInt('id', 0));
+  if loc.IsNull then LynPageNotFound;
+  LynPageRedirect('/t/' + IntToStr(loc.GetInt('threadId')) + '?page=' + IntToStr(loc.GetInt('page')) + '#p' + IntToStr(loc.GetInt('number')));
+  Result := LynNodeEmpty;
+end;

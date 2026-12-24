@@ -1,0 +1,78 @@
+uses kanban_actions;
+
+// @Page('/login')
+function Login(props: TLynVal): TLynNode;
+var
+  accounts, email, password, errMsg, busy: TLynVal;
+begin
+  LynPageTitle('Sign In — SprintFlow');
+  accounts := LynArr;
+  if LynAuthDemoAllowed then accounts := DemoUsers;
+  email := state(IfThen(LynAuthDemoAllowed, 'maya@sprintflow.io', ''));
+  password := state(IfThen(LynAuthDemoAllowed, 'demo1234', ''));
+  errMsg := state(LynStr(''));
+  busy := state(LynBool(False));
+
+  Result := (
+    <div class="login-card">
+      <div class="brand" style="margin-bottom: 18px">
+        <span class="brand-mark">SF</span>
+        <div>
+          <div class="brand-name">SprintFlow</div>
+          <div class="brand-sub">Native Lyn Pascal Drag-and-Drop Kanban</div>
+        </div>
+      </div>
+
+      <form
+        class="stack"
+        onSubmit={procedure(e) begin
+          e.preventDefault();
+          busy := true;
+          errMsg := '';
+          let res := signInUser(email, password);
+          if res['ok'] then begin
+            navigate('/', { reload: true });
+          end else begin
+            errMsg := coalesce(res['error'], 'Sign in failed.');
+          end;
+          busy := false;
+        end}
+      >
+        <label class="field">
+          <span>Email</span>
+          <input type="email" value={email} onInput={procedure(e) begin email := e.target.value; end} required={True} />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input type="password" value={password} onInput={procedure(e) begin password := e.target.value; end} required={True} />
+        </label>
+        {if truthy(errMsg) then <div class="alert alert-danger">{errMsg}</div> else null}
+        <button type="submit" class="btn btn-primary btn-block" disabled={busy}>
+          {if busy then 'Signing in...' else 'Sign In'}
+        </button>
+      </form>
+
+      {if count(accounts) > 0 then <div class="divider">Or instant demo persona</div> else null}
+      <div class="demo-grid">
+        {map(accounts, u =>
+          <button
+            key={u['id']}
+            type="button"
+            class="demo-btn"
+            onClick={procedure begin
+              let res := switchUser(u['id']);
+              if res['ok'] then begin
+                navigate('/', { reload: true });
+              end else begin
+                errMsg := coalesce(res['error'], 'Could not switch user.');
+              end;
+            end}
+          >
+            <strong>{u['name']}</strong>
+            <span class="small muted">{upper(u['role'])} · {u['title']}</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+end;

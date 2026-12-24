@@ -1,0 +1,601 @@
+// @Unit('forum_search')
+uses forum_format, forum_markdown, forum_users_notify;
+
+function MarkSnippet(const S: AnsiString): AnsiString;
+begin
+  Result := LynEscapeHtml(S);
+  Result := StringReplace(Result, #1, '<mark>', [rfReplaceAll]);
+  Result := StringReplace(Result, #2, '</mark>', [rfReplaceAll]);
+end;
+
+function MarkParts(const S: AnsiString): TLynVal;
+var
+  Chunks: TStringArray;
+  I, P: SizeInt;
+  Chunk, Hit, Rest: AnsiString;
+begin
+  Result := LynArr;
+  Chunks := SplitString(S, #1);
+  for I := 0 to High(Chunks) do
+  begin
+    Chunk := Chunks[I];
+    if I = 0 then
+    begin
+      if Chunk <> '' then
+        Result.Push(LynObj([LynStr('t'), LynStr(Chunk), LynStr('m'), LynBool(False)]));
+      Continue;
+    end;
+    P := Pos(#2, Chunk);
+    if P > 0 then
+    begin
+      Hit := Copy(Chunk, 1, P - 1);
+      Rest := Copy(Chunk, P + 1, Length(Chunk));
+    end
+    else
+    begin
+      Hit := Chunk;
+      Rest := '';
+    end;
+    if Hit <> '' then
+      Result.Push(LynObj([LynStr('t'), LynStr(Hit), LynStr('m'), LynBool(True)]));
+    if Rest <> '' then
+      Result.Push(LynObj([LynStr('t'), LynStr(Rest), LynStr('m'), LynBool(False)]));
+  end;
+end;
+
+procedure IndexPost(PostId: Int64);
+var
+  P: TLynVal;
+  IsFirst: Boolean;
+  TitleVal, KindVal: AnsiString;
+begin
+  try
+    DbExec('DELETE FROM search_index WHERE post_id = ?', [LynInt(PostId)]);
+    P := DbOne(
+      'SELECT p.*, t.title, t.first_post_id, u.username ' +
+      'FROM posts p JOIN threads t ON t.id = p.thread_id JOIN users u ON u.id = p.user_id ' +
+      'WHERE p.id = ?',
+      [LynInt(PostId)]
+    );
+    if P.IsNull then Exit;
+    if (not P['deleted_at'].IsNull) or (not P['hidden_reason'].IsNull) then Exit;
+    IsFirst := P.GetInt('first_post_id') = PostId;
+    if IsFirst then begin TitleVal := P.GetStr('title'); KindVal := 'thread'; end
+    else begin TitleVal := ''; KindVal := 'post'; end;
+    DbExec(
+      'INSERT INTO search_index (title, body, author, kind, post_id, thread_id) VALUES (?, ?, ?, ?, ?, ?)',
+      [LynStr(TitleVal), LynStr(PlainText(P.GetStr('body'))), LynStr(P.GetStr('username')), LynStr(KindVal), LynInt(PostId), LynInt(P.GetInt('thread_id'))]
+    );
+  except
+    // FTS5 optional fallback
+  end;
+end;
+
+procedure UnindexThread(ThreadId: Int64);
+begin
+  try
+    DbExec('DELETE FROM search_index WHERE thread_id = ?', [LynInt(ThreadId)]);
+  except
+  end;
+end;
+
+function ParseIsoDateUnix(const S: AnsiString): Int64;
+var
+  Parts: TStringArray;
+  Y, M, D: Word;
+begin
+  Result := 0;
+  Parts := SplitString(Trim(S), '-');
+  if Length(Parts) <> 3 then Exit;
+  Y := Word(StrToIntDef(Parts[0], 0));
+  M := Word(StrToIntDef(Parts[1], 0));
+  D := Word(StrToIntDef(Parts[2], 0));
+  if (Y < 1970) or (M < 1) or (M > 12) or (D < 1) or (D > 31) then Exit;
+  try
+    Result := DateTimeToUnix(EncodeDate(Y, M, D), False);
+  except
+    Result := 0;
+  end;
+end;
+
+function ParseSearch(const Q: AnsiString): TLynVal;
+var
+  PosParts, NegParts, WordsList: TStringList;
+  IsArr, WordsArr: TLynVal;
+  AuthorVal, TagVal, CatVal, TermsStr: AnsiString;
+  AfterVal: Int64;
+  I, J, N, ColonPos: SizeInt;
+  Neg, HasPrefix: Boolean;
+  Tok, Phrase, Key, ValStr, Clean, Core, Quoted: AnsiString;
+
+  function CleanWord(const Raw: AnsiString): AnsiString;
+  var
+    K: SizeInt;
+  begin
+    Result := '';
+    for K := 1 to Length(Raw) do
+      if (Raw[K] in ['a'..'z', 'A'..'Z', '0'..'9', '_', '*']) or (Ord(Raw[K]) >= 128) then
+        Result := Result + Raw[K];
+  end;
+begin
+  PosParts := TStringList.Create;
+  NegParts := TStringList.Create;
+  WordsList := TStringList.Create;
+  IsArr := LynArr;
+  WordsArr := LynArr;
+  AuthorVal := '';
+  TagVal := '';
+  CatVal := '';
+  AfterVal := 0;
+  try
+    I := 1;
+    N := Length(Q);
+    while I <= N do
+    begin
+      while (I <= N) and (Q[I] in [' ', #9, #13, #10]) do Inc(I);
+      if I > N then Break;
+
+      // Quoted phrase: "exact phrase" or -"exact phrase"
+      Neg := False;
+      if (Q[I] = '-') and (I + 1 <= N) and (Q[I + 1] = '"') then
+      begin
+        Neg := True;
+        Inc(I);
+      end;
+      if Q[I] = '"' then
+      begin
+        Inc(I);
+        J := I;
+        while (I <= N) and (Q[I] <> '"') do Inc(I);
+        Phrase := Trim(StringReplace(Copy(Q, J, I - J), '"', '', [rfReplaceAll]));
+        if I <= N then Inc(I);
+        if Phrase <> '' then
+        begin
+          if Neg then NegParts.Add('NOT "' + Phrase + '"')
+          else
+          begin
+            PosParts.Add('"' + Phrase + '"');
+            WordsList.Add(Phrase);
+          end;
+        end;
+        Continue;
+      end;
+
+      J := I;
+      while (I <= N) and not (Q[I] in [' ', #9, #13, #10]) do Inc(I);
+      Tok := Copy(Q, J, I - J);
+      if Tok = '' then Continue;
+
+      ColonPos := Pos(':', Tok);
+      if (ColonPos > 1) and (ColonPos < Length(Tok)) then
+      begin
+        Key := LowerCase(Copy(Tok, 1, ColonPos - 1));
+        ValStr := LowerCase(Copy(Tok, ColonPos + 1, Length(Tok)));
+        if (Key = 'author') or (Key = 'user') or (Key = 'by') then
+        begin
+          if (Length(ValStr) > 0) and (ValStr[1] = '@') then Delete(ValStr, 1, 1);
+          AuthorVal := ValStr;
+          Continue;
+        end
+        else if Key = 'tag' then
+        begin
+          TagVal := ValStr;
+          Continue;
+        end
+        else if Key = 'in' then
+        begin
+          CatVal := ValStr;
+          Continue;
+        end
+        else if Key = 'is' then
+        begin
+          IsArr.Push(LynStr(ValStr));
+          Continue;
+        end
+        else if Key = 'after' then
+        begin
+          AfterVal := ParseIsoDateUnix(ValStr);
+          Continue;
+        end;
+      end;
+
+      Neg := (Length(Tok) > 1) and (Tok[1] = '-');
+      if Neg then Clean := CleanWord(Copy(Tok, 2, Length(Tok)))
+      else Clean := CleanWord(Tok);
+      if (Clean = '') or (Clean = '*') then Continue;
+
+      HasPrefix := (Length(Clean) > 0) and (Clean[Length(Clean)] = '*');
+      Core := TrimRightSet(Clean, ['*']);
+      Core := StringReplace(Core, '*', '', [rfReplaceAll]);
+      if Core = '' then Continue;
+
+      Quoted := '"' + Core + '"';
+      if HasPrefix then Quoted := Quoted + '*';
+      if Neg then NegParts.Add('NOT ' + Quoted)
+      else
+      begin
+        PosParts.Add(Quoted);
+        WordsList.Add(Core);
+      end;
+    end;
+
+    TermsStr := '';
+    if PosParts.Count > 0 then
+    begin
+      for I := 0 to PosParts.Count - 1 do
+      begin
+        if TermsStr <> '' then TermsStr := TermsStr + ' ';
+        TermsStr := TermsStr + PosParts[I];
+      end;
+      for I := 0 to NegParts.Count - 1 do
+        TermsStr := TermsStr + ' ' + NegParts[I];
+    end;
+
+    for I := 0 to WordsList.Count - 1 do
+      WordsArr.Push(LynStr(WordsList[I]));
+
+    Result := LynObj([
+      LynStr('terms'), LynStr(TermsStr),
+      LynStr('author'), LynStr(AuthorVal),
+      LynStr('tag'), LynStr(TagVal),
+      LynStr('category'), LynStr(CatVal),
+      LynStr('is'), IsArr,
+      LynStr('after'), LynInt(AfterVal),
+      LynStr('words'), WordsArr
+    ]);
+  finally
+    WordsList.Free;
+    NegParts.Free;
+    PosParts.Free;
+  end;
+end;
+
+function SearchForum(const Q: AnsiString; const VisibleCategoryIds: TLynVal; const Sort: AnsiString = 'relevance'; Page: Integer = 1; PerPage: Integer = 15; const CategorySlug: AnsiString = ''; const AuthorFilter: AnsiString = ''; const TagFilter: AnsiString = ''): TLynVal;
+var
+  T0: QWord;
+  Parsed, IsList, Params, Rows, R, Results, Words: TLynVal;
+  AuthorVal, TagVal, CatVal, TermsVal, IsVal, OrderSql, WhereSql, FromSql, SelectSql, SnipHtml, TitleHtml, LikePat: AnsiString;
+  AfterVal, Total: Int64;
+  Wheres: TStringList;
+  I: SizeInt;
+  ParamArr: array of TLynVal;
+  QueryArr: array of TLynVal;
+  UseFts: Boolean;
+  TookMs: Double;
+
+  procedure AddParam(const V: TLynVal);
+  begin
+    Params.Push(V);
+  end;
+
+  function ToOpenArray(const A: TLynVal): TLynValArray;
+  var
+    K: SizeInt;
+  begin
+    SetLength(Result, A.Len);
+    for K := 0 to A.Len - 1 do Result[K] := A.At[K];
+  end;
+begin
+  T0 := GetTickCount64;
+  if Page < 1 then Page := 1;
+  if PerPage < 1 then PerPage := 15;
+  Parsed := ParseSearch(Q);
+  if CategorySlug <> '' then Parsed['category'] := LynStr(CategorySlug);
+  if AuthorFilter <> '' then Parsed['author'] := LynStr(AuthorFilter);
+  if TagFilter <> '' then Parsed['tag'] := LynStr(TagFilter);
+
+  TermsVal := Parsed.GetStr('terms');
+  AuthorVal := Parsed.GetStr('author');
+  TagVal := Parsed.GetStr('tag');
+  CatVal := Parsed.GetStr('category');
+  AfterVal := Parsed.GetInt('after', 0);
+  IsList := Parsed['is'];
+  Words := Parsed['words'];
+
+  if (TermsVal = '') and (AuthorVal = '') and (TagVal = '') and (CatVal = '') and (IsList.Len = 0) then
+  begin
+    Exit(LynObj([
+      LynStr('results'), LynArr,
+      LynStr('total'), LynInt(0),
+      LynStr('parsed'), Parsed,
+      LynStr('tookMs'), LynFloat(0.0)
+    ]));
+  end;
+
+  UseFts := TermsVal <> '';
+  Wheres := TStringList.Create;
+  try
+    Params := LynArr;
+    Wheres.Add('t.deleted_at IS NULL');
+    Wheres.Add('p.deleted_at IS NULL');
+    Wheres.Add('p.hidden_reason IS NULL');
+    if VisibleCategoryIds.Len > 0 then
+    begin
+      Wheres.Add('t.category_id IN (' + SqlMarks(VisibleCategoryIds.Len) + ')');
+      for I := 0 to VisibleCategoryIds.Len - 1 do AddParam(VisibleCategoryIds.At[I]);
+    end
+    else
+      Wheres.Add('1 = 0');
+
+    if UseFts then
+    begin
+      FromSql := 'search_index s JOIN posts p ON p.id = s.post_id JOIN threads t ON t.id = p.thread_id';
+      SelectSql :=
+        'p.id AS post_id, p.thread_id, p.number, p.created_at, p.score, p.body, ' +
+        'snippet(search_index, 1, char(1), char(2), '' … '', 24) AS snip, ' +
+        'highlight(search_index, 0, char(1), char(2)) AS tsnip, ' +
+        'bm25(search_index, 6.0, 1.0) AS rank';
+      Wheres.Add('search_index MATCH ?');
+      AddParam(LynStr(TermsVal));
+    end
+    else
+    begin
+      FromSql := 'posts p JOIN threads t ON t.id = p.thread_id';
+      SelectSql := 'p.id AS post_id, p.thread_id, p.number, p.created_at, p.score, p.body, NULL AS snip, NULL AS tsnip, 0 AS rank';
+    end;
+
+    if AuthorVal <> '' then
+    begin
+      Wheres.Add('p.user_id = (SELECT id FROM users WHERE username = ?)');
+      AddParam(LynStr(AuthorVal));
+    end;
+    if TagVal <> '' then
+    begin
+      Wheres.Add('t.id IN (SELECT tt.thread_id FROM thread_tags tt JOIN tags g ON g.id = tt.tag_id WHERE g.name = ?)');
+      AddParam(LynStr(TagVal));
+    end;
+    if CatVal <> '' then
+    begin
+      Wheres.Add('(t.category_id IN (SELECT id FROM categories WHERE slug = ? OR parent_id = (SELECT id FROM categories WHERE slug = ?)))');
+      AddParam(LynStr(CatVal));
+      AddParam(LynStr(CatVal));
+    end;
+    if AfterVal > 0 then
+    begin
+      Wheres.Add('p.created_at >= ?');
+      AddParam(LynInt(AfterVal));
+    end;
+    for I := 0 to IsList.Len - 1 do
+    begin
+      IsVal := IsList.At[I].AsStr;
+      if IsVal = 'solved' then Wheres.Add('t.solved_post_id IS NOT NULL')
+      else if IsVal = 'unsolved' then Wheres.Add('t.solved_post_id IS NULL')
+      else if IsVal = 'unanswered' then Wheres.Add('t.reply_count = 0')
+      else if (IsVal = 'thread') or (IsVal = 'first') then Wheres.Add('p.id = t.first_post_id')
+      else if IsVal = 'pinned' then Wheres.Add('t.pinned = 1');
+    end;
+
+    if Sort = 'new' then OrderSql := 'p.created_at DESC'
+    else if Sort = 'top' then OrderSql := 'p.score DESC, p.created_at DESC'
+    else if UseFts then OrderSql := 'rank ASC, p.score DESC'
+    else OrderSql := 'p.created_at DESC';
+
+    WhereSql := '';
+    for I := 0 to Wheres.Count - 1 do
+    begin
+      if I > 0 then WhereSql := WhereSql + ' AND ';
+      WhereSql := WhereSql + Wheres[I];
+    end;
+
+    try
+      ParamArr := ToOpenArray(Params);
+      Total := DbScalar('SELECT COUNT(*) FROM ' + FromSql + ' WHERE ' + WhereSql, ParamArr).AsInt(0);
+      Params.Push(LynInt(PerPage));
+      Params.Push(LynInt((Page - 1) * PerPage));
+      QueryArr := ToOpenArray(Params);
+      Rows := DbQuery(
+        'SELECT ' + SelectSql + ', t.title, t.solved_post_id, t.reply_count, t.category_id, ' +
+        'u.username, u.display_name, u.hue, c.name AS category_name, c.color AS category_color, c.slug AS category_slug ' +
+        'FROM ' + FromSql + ' JOIN users u ON u.id = p.user_id JOIN categories c ON c.id = t.category_id ' +
+        'WHERE ' + WhereSql + ' ORDER BY ' + OrderSql + ' LIMIT ? OFFSET ?',
+        QueryArr
+      );
+    except
+      // LIKE fallback if FTS5 query fails
+      LikePat := '%' + Trim(Q) + '%';
+      Total := DbScalar(
+        'SELECT COUNT(*) FROM posts p JOIN threads t ON t.id = p.thread_id ' +
+        'WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND p.hidden_reason IS NULL ' +
+        'AND (t.title LIKE ? OR p.body LIKE ?)',
+        [LynStr(LikePat), LynStr(LikePat)]
+      ).AsInt(0);
+      Rows := DbQuery(
+        'SELECT p.id AS post_id, p.thread_id, p.number, p.created_at, p.score, p.body, NULL AS snip, NULL AS tsnip, 0 AS rank, ' +
+        't.title, t.solved_post_id, t.reply_count, t.category_id, ' +
+        'u.username, u.display_name, u.hue, c.name AS category_name, c.color AS category_color, c.slug AS category_slug ' +
+        'FROM posts p JOIN threads t ON t.id = p.thread_id JOIN users u ON u.id = p.user_id JOIN categories c ON c.id = t.category_id ' +
+        'WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND p.hidden_reason IS NULL ' +
+        'AND (t.title LIKE ? OR p.body LIKE ?) ORDER BY p.created_at DESC LIMIT ? OFFSET ?',
+        [LynStr(LikePat), LynStr(LikePat), LynInt(PerPage), LynInt((Page - 1) * PerPage)]
+      );
+    end;
+
+    Results := LynArr;
+    for I := 0 to Rows.Len - 1 do
+    begin
+      R := Rows.At[I];
+      if R.GetStr('tsnip') <> '' then TitleHtml := MarkSnippet(R.GetStr('tsnip'))
+      else TitleHtml := LynEscapeHtml(R.GetStr('title'));
+
+      if not R['snip'].IsNull then SnipHtml := MarkSnippet(R.GetStr('snip'))
+      else SnipHtml := LynEscapeHtml(Copy(PlainText(R.GetStr('body')), 1, 220));
+
+      Results.Push(LynObj([
+        LynStr('postId'), LynInt(R.GetInt('post_id')),
+        LynStr('threadId'), LynInt(R.GetInt('thread_id')),
+        LynStr('number'), LynInt(R.GetInt('number')),
+        LynStr('titleHtml'), LynStr(TitleHtml),
+        LynStr('snippetHtml'), LynStr(SnipHtml),
+        LynStr('createdAt'), LynInt(R.GetInt('created_at')),
+        LynStr('score'), LynInt(R.GetInt('score')),
+        LynStr('solved'), LynBool(not R['solved_post_id'].IsNull),
+        LynStr('isSolution'), LynBool((not R['solved_post_id'].IsNull) and (R.GetInt('solved_post_id') = R.GetInt('post_id'))),
+        LynStr('replies'), LynInt(R.GetInt('reply_count')),
+        LynStr('author'), UserRef(R.GetStr('username'), R.GetStr('display_name'), R.GetInt('hue')),
+        LynStr('category'), LynObj([
+          LynStr('name'), LynStr(R.GetStr('category_name')),
+          LynStr('color'), LynStr(R.GetStr('category_color')),
+          LynStr('slug'), LynStr(R.GetStr('category_slug'))
+        ])
+      ]));
+    end;
+
+    TookMs := Round((GetTickCount64 - T0) * 10.0) / 10.0;
+    Result := LynObj([
+      LynStr('results'), Results,
+      LynStr('total'), LynInt(Total),
+      LynStr('parsed'), Parsed,
+      LynStr('tookMs'), LynFloat(TookMs)
+    ]);
+  finally
+    Wheres.Free;
+  end;
+  if Words.Kind = lvNull then ;
+end;
+
+function QuickSuggest(const Q: AnsiString; const VisibleCategoryIds: TLynVal): TLynVal;
+var
+  Clean, Plain, MatchStr, WordStr: AnsiString;
+  Parts: TStringArray;
+  Words: TStringList;
+  I: SizeInt;
+  ThreadsArr, TagsArr, Rows, R, Params: TLynVal;
+  ParamArr: TLynValArray;
+begin
+  Clean := Trim(Q);
+  if Length(Clean) < 2 then
+    Exit(LynObj([LynStr('threads'), LynArr, LynStr('users'), LynArr, LynStr('tags'), LynArr]));
+
+  ThreadsArr := LynArr;
+  Words := TStringList.Create;
+  try
+    Parts := SplitString(Clean, ' ');
+    for I := 0 to High(Parts) do
+    begin
+      WordStr := TrimSet(Parts[I], ['"', '''', ':', ';', ',', '.', '!', '?', '(', ')', '[', ']', '{', '}', '@', '#', '-', '/']);
+      if WordStr <> '' then Words.Add(WordStr);
+    end;
+
+    if (Words.Count > 0) and (VisibleCategoryIds.Len > 0) then
+    begin
+      MatchStr := '';
+      for I := 0 to Words.Count - 2 do
+        MatchStr := MatchStr + '"' + Words[I] + '" ';
+      MatchStr := Trim(MatchStr + '"' + Words[Words.Count - 1] + '"*');
+
+      Params := LynArr;
+      Params.Push(LynStr('title : (' + MatchStr + ')'));
+      for I := 0 to VisibleCategoryIds.Len - 1 do Params.Push(VisibleCategoryIds.At[I]);
+      SetLength(ParamArr, Params.Len);
+      for I := 0 to Params.Len - 1 do ParamArr[I] := Params.At[I];
+
+      try
+        Rows := DbQuery(
+          'SELECT s.thread_id, highlight(search_index, 0, char(1), char(2)) AS h, t.reply_count, t.solved_post_id ' +
+          'FROM search_index s JOIN threads t ON t.id = s.thread_id ' +
+          'WHERE search_index MATCH ? AND s.kind = ''thread'' AND t.deleted_at IS NULL AND t.category_id IN (' + SqlMarks(VisibleCategoryIds.Len) + ') ' +
+          'ORDER BY bm25(search_index, 6.0, 1.0) LIMIT 6',
+          ParamArr
+        );
+        for I := 0 to Rows.Len - 1 do
+        begin
+          R := Rows.At[I];
+          ThreadsArr.Push(LynObj([
+            LynStr('id'), LynInt(R.GetInt('thread_id')),
+            LynStr('titleHtml'), LynStr(MarkSnippet(R.GetStr('h'))),
+            LynStr('parts'), MarkParts(R.GetStr('h')),
+            LynStr('replies'), LynInt(R.GetInt('reply_count')),
+            LynStr('solved'), LynBool(not R['solved_post_id'].IsNull)
+          ]));
+        end;
+      except
+      end;
+    end;
+  finally
+    Words.Free;
+  end;
+
+  Plain := TrimLeftSet(Clean, ['@', '#']);
+  TagsArr := LynArr;
+  Rows := DbQuery(
+    'SELECT g.name, COUNT(tt.thread_id) AS n FROM tags g LEFT JOIN thread_tags tt ON tt.tag_id = g.id ' +
+    'WHERE g.name LIKE ? GROUP BY g.id ORDER BY n DESC LIMIT 4',
+    [LynStr(LowerCase(Plain) + '%')]
+  );
+  for I := 0 to Rows.Len - 1 do
+    TagsArr.Push(LynObj([
+      LynStr('name'), LynStr(Rows.At[I].GetStr('name')),
+      LynStr('count'), LynInt(Rows.At[I].GetInt('n'))
+    ]));
+
+  Result := LynObj([
+    LynStr('threads'), ThreadsArr,
+    LynStr('users'), SuggestUsers(Plain, 3),
+    LynStr('tags'), TagsArr
+  ]);
+end;
+
+function SimilarThreads(const Title: AnsiString; const VisibleCategoryIds: TLynVal; LimitCnt: Integer = 5): TLynVal;
+var
+  Parts: TStringArray;
+  Words: TStringList;
+  I: SizeInt;
+  W, MatchStr: AnsiString;
+  Params, Rows, R: TLynVal;
+  ParamArr: TLynValArray;
+begin
+  Result := LynArr;
+  if VisibleCategoryIds.Len = 0 then Exit;
+  Words := TStringList.Create;
+  try
+    Parts := SplitString(LowerCase(Title), ' ');
+    for I := 0 to High(Parts) do
+    begin
+      W := TrimSet(Parts[I], ['"', '''', ':', ';', ',', '.', '!', '?', '(', ')', '[', ']', '{', '}', '/', '\', '-', '_']);
+      if (Length(W) > 3) and
+         (W <> 'what') and (W <> 'when') and (W <> 'with') and (W <> 'from') and
+         (W <> 'that') and (W <> 'this') and (W <> 'have') and (W <> 'does') and
+         (W <> 'there') and (W <> 'about') and (W <> 'should') and (W <> 'would') and
+         (W <> 'which') and (W <> 'your') then
+        if Words.Count < 8 then Words.Add(W);
+    end;
+    if Words.Count = 0 then Exit;
+    MatchStr := '';
+    for I := 0 to Words.Count - 1 do
+    begin
+      if I > 0 then MatchStr := MatchStr + ' OR ';
+      MatchStr := MatchStr + '"' + Words[I] + '"';
+    end;
+    MatchStr := 'title : (' + MatchStr + ')';
+
+    Params := LynArr;
+    Params.Push(LynStr(MatchStr));
+    for I := 0 to VisibleCategoryIds.Len - 1 do Params.Push(VisibleCategoryIds.At[I]);
+    Params.Push(LynInt(LimitCnt));
+    SetLength(ParamArr, Params.Len);
+    for I := 0 to Params.Len - 1 do ParamArr[I] := Params.At[I];
+
+    try
+      Rows := DbQuery(
+        'SELECT s.thread_id, t.title, t.reply_count, t.solved_post_id ' +
+        'FROM search_index s JOIN threads t ON t.id = s.thread_id ' +
+        'WHERE search_index MATCH ? AND s.kind = ''thread'' AND t.deleted_at IS NULL AND t.category_id IN (' + SqlMarks(VisibleCategoryIds.Len) + ') ' +
+        'ORDER BY bm25(search_index, 6.0, 1.0) LIMIT ?',
+        ParamArr
+      );
+      for I := 0 to Rows.Len - 1 do
+      begin
+        R := Rows.At[I];
+        Result.Push(LynObj([
+          LynStr('id'), LynInt(R.GetInt('thread_id')),
+          LynStr('title'), LynStr(R.GetStr('title')),
+          LynStr('replies'), LynInt(R.GetInt('reply_count')),
+          LynStr('solved'), LynBool(not R['solved_post_id'].IsNull)
+        ]));
+      end;
+    except
+    end;
+  finally
+    Words.Free;
+  end;
+end;

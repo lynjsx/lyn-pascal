@@ -1,0 +1,409 @@
+uses boot, kanban_actions;
+
+// @Page('/sprints')
+function Sprints(props: TLynVal): TLynNode;
+var
+  user, initData, projCode, isLead: TLynVal;
+  data, toast: TLynVal;
+  dragTaskId, dropSprintId: TLynVal;
+  balLoading, balJobId, balErr: TLynVal;
+  modalOpen, modalZ, sName, sGoal, sStart, sEnd, sErr: TLynVal;
+begin
+  user := CurrentUser;
+  if user.IsNull then
+    LynPageRedirect('/login');
+
+  isLead := LynBool(IsLeadUser(user));
+  initData := loadSprintsOverview(props.GetStr('project', 'SFL'));
+  projCode := coalesce(initData['project']['code'], LynStr('SFL'));
+
+  LynPageTitle('Sprints & Backlog · ' + projCode.AsStr('SFL') + ' — SprintFlow');
+
+  data := state(initData);
+  toast := context('toast', '');
+
+  dragTaskId := state(LynInt(0));
+  dropSprintId := state(LynInt(-1));
+
+  balLoading := state(LynBool(False));
+  balJobId := state(LynInt(0));
+  balErr := state(LynStr(''));
+
+  modalOpen := state(LynBool(False));
+  modalZ := state(LynInt(z_index('modal')));
+  sName := state(LynStr(''));
+  sGoal := state(LynStr(''));
+  sStart := state(LynStr(KanbanDateOffset(0)));
+  sEnd := state(LynStr(KanbanDateOffset(14)));
+  sErr := state(LynStr(''));
+
+  Result := (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <div class="row-gap">
+            <span class="proj-key-badge" style={'background:' + str(coalesce(data['project']['color'], '#6366f1'))}>
+              {coalesce(data['project']['code'], 'SFL')}
+            </span>
+            <h1>Sprints & Backlog</h1>
+          </div>
+          <p class="muted">Drag tasks between sprints and backlog, start/complete cycles, or auto-balance capacity</p>
+        </div>
+
+        <div class="head-actions">
+          {map(data['projects'], proj =>
+            <a
+              key={proj['id']}
+              href={'/sprints?project=' + str(proj['code'])}
+              class={classes(['chip', if proj['code'] = projCode then 'active' else ''])}
+            >
+              {proj['code']}
+            </a>
+          )}
+          {LynIf(truthy(isLead), (
+            <>
+              <button
+                type="button"
+                class="btn btn-ghost"
+                disabled={balLoading}
+                onClick={procedure begin
+                  balLoading := true;
+                  balErr := '';
+                  let res := dispatchAutoBalance(data['project']['id']);
+                  if res['ok'] then begin
+                    balJobId := res['jobId'];
+                    data := res['overview'];
+                    toast := 'Auto-balance job #' + str(res['jobId']) + ' finished!';
+                  end else begin
+                    balErr := coalesce(res['error'], 'Auto-balance failed.');
+                  end;
+                  balLoading := false;
+                end}
+              >
+                {if balLoading then '⚡ Balancing...' else '⚡ Auto-Balance Unassigned'}
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                onClick={procedure begin
+                  sName := '';
+                  sGoal := '';
+                  sErr := '';
+                  modalZ := z_index_next('modal');
+                  modalOpen := true;
+                end}
+              >
+                + New Sprint
+              </button>
+            </>
+          ), LynNodeEmpty)}
+        </div>
+      </header>
+
+      {LynIf(balJobId > 0, (
+        <div class="alert alert-ok row-between">
+          <span>Auto-balance job <strong>#{balJobId}</strong> finished!</span>
+          <div class="row-gap">
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost"
+              onClick={procedure begin data := loadSprintsOverview(projCode); end}
+            >
+              ↻ Refresh
+            </button>
+            <a href={'/jobs/' + str(balJobId)} class="btn btn-sm btn-primary">View Job Report →</a>
+          </div>
+        </div>
+      ), LynNodeEmpty)}
+      {if truthy(balErr) then <div class="alert alert-danger">{balErr}</div> else null}
+
+      <div class="sprint-stack">
+        {map(data['sprints'], sp =>
+          <section
+            key={sp['id']}
+            class={classes(['panel', if (dropSprintId = sp['id']) and (dragTaskId > 0) then 'drop-target' else ''])}
+            onDragOver={procedure(e) begin
+              e.preventDefault();
+              if dropSprintId <> sp['id'] then begin
+                dropSprintId := sp['id'];
+              end;
+            end}
+            onDrop={procedure(e) begin
+              e.preventDefault();
+              let tid := dragTaskId;
+              if (tid = 0) and e.dataTransfer then begin
+                tid := strtointdef(e.dataTransfer.getData('text/plain'), 0);
+              end;
+              dragTaskId := 0;
+              dropSprintId := -1;
+              if tid > 0 then begin
+                let res := assignTaskSprint(tid, sp['id']);
+                if res['ok'] then begin
+                  data := res['overview'];
+                  toast := 'Task moved to sprint.';
+                end else begin
+                  toast := coalesce(res['error'], 'Could not move task.');
+                end;
+              end;
+            end}
+          >
+            <div class="row-between">
+              <div>
+                <div class="row-gap">
+                  <h2>{sp['name']}</h2>
+                  <span class={classes(['pill', 'pill-' + str(sp['status'])])}>{sp['status_upper']}</span>
+                </div>
+                <p class="small muted">{sp['start_date']} → {sp['end_date']} · {sp['goal']}</p>
+              </div>
+              <div class="row-gap">
+                <span class="small"><strong>{sp['done_pts']}/{sp['total_pts']} pts</strong> ({sp['pct']}%)</span>
+                {LynIf(truthy(isLead) and (sp['status'] = 'planned'), (
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary"
+                    onClick={procedure begin
+                      let res := transitionSprint(sp['id'], 'active');
+                      if res['ok'] then begin
+                        data := res['overview'];
+                        toast := 'Sprint marked active.';
+                      end else begin
+                        toast := coalesce(res['error'], 'Failed to start sprint.');
+                      end;
+                    end}
+                  >
+                    Start Sprint
+                  </button>
+                ), LynNodeEmpty)}
+                {LynIf(truthy(isLead) and (sp['status'] = 'active'), (
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-ghost"
+                    onClick={procedure begin
+                      let res := transitionSprint(sp['id'], 'completed');
+                      if res['ok'] then begin
+                        data := res['overview'];
+                        if res['rolledOver'] > 0 then begin
+                          toast := 'Sprint completed — ' + str(res['rolledOver']) + ' unfinished task(s) rolled over.';
+                        end else begin
+                          toast := 'Sprint marked completed.';
+                        end;
+                      end else begin
+                        toast := coalesce(res['error'], 'Failed to complete sprint.');
+                      end;
+                    end}
+                  >
+                    Complete Sprint
+                  </button>
+                ), LynNodeEmpty)}
+              </div>
+            </div>
+
+            <div class="progress-track">
+              <div class="progress-fill" style={'width:' + str(sp['pct']) + '%'}></div>
+            </div>
+
+            <div class="sprint-rows">
+              {if count(sp['tasks']) = 0 then
+                <div class="small muted">Drop tasks here to schedule into this sprint.</div>
+              else null}
+              {map(sp['tasks'], t =>
+                <div
+                  key={t['id']}
+                  draggable="true"
+                  class={classes(['sprint-row', if truthy(t['is_done']) then 'row-done' else ''])}
+                  onDragStart={procedure(e) begin
+                    dragTaskId := t['id'];
+                    if e.dataTransfer then begin
+                      e.dataTransfer.setData('text/plain', str(t['id']));
+                    end;
+                  end}
+                  onDragEnd={procedure begin
+                    dragTaskId := 0;
+                    dropSprintId := -1;
+                  end}
+                >
+                  <div class="row-gap">
+                    <span class={classes(['prio-dot', 'prio-' + str(t['priority'])])}></span>
+                    <span class="task-code">{t['code']}</span>
+                    <span>{t['title']}</span>
+                  </div>
+                  <div class="row-gap">
+                    <span class="pts-pill">{t['story_points']}pt</span>
+                    <span class="small muted">{t['assignee_name']}</span>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-ghost"
+                      onClick={procedure begin
+                        let res := assignTaskSprint(t['id'], 0);
+                        if res['ok'] then begin
+                          data := res['overview'];
+                          toast := 'Task returned to backlog.';
+                        end;
+                      end}
+                    >
+                      → Backlog
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        <section
+          class={classes(['panel', if (dropSprintId = 0) and (dragTaskId > 0) then 'drop-target' else ''])}
+          onDragOver={procedure(e) begin
+            e.preventDefault();
+            if dropSprintId <> 0 then begin
+              dropSprintId := 0;
+            end;
+          end}
+          onDrop={procedure(e) begin
+            e.preventDefault();
+            let tid := dragTaskId;
+            if (tid = 0) and e.dataTransfer then begin
+              tid := strtointdef(e.dataTransfer.getData('text/plain'), 0);
+            end;
+            dragTaskId := 0;
+            dropSprintId := -1;
+            if tid > 0 then begin
+              let res := assignTaskSprint(tid, 0);
+              if res['ok'] then begin
+                data := res['overview'];
+                toast := 'Task returned to backlog.';
+              end;
+            end;
+          end}
+        >
+          <div class="row-between">
+            <h2>Product Backlog ({count(data['backlog'])})</h2>
+            <span class="small muted">Drag into any sprint above or click + Active Sprint</span>
+          </div>
+          <div class="sprint-rows">
+            {if count(data['backlog']) = 0 then
+              <div class="small muted">Backlog is empty!</div>
+            else null}
+            {map(data['backlog'], t =>
+              <div
+                key={t['id']}
+                draggable="true"
+                class="sprint-row"
+                onDragStart={procedure(e) begin
+                  dragTaskId := t['id'];
+                  if e.dataTransfer then begin
+                    e.dataTransfer.setData('text/plain', str(t['id']));
+                  end;
+                end}
+                onDragEnd={procedure begin
+                  dragTaskId := 0;
+                  dropSprintId := -1;
+                end}
+              >
+                <div class="row-gap">
+                  <span class={classes(['prio-dot', 'prio-' + str(t['priority'])])}></span>
+                  <span class="task-code">{t['code']}</span>
+                  <span>{t['title']}</span>
+                </div>
+                <div class="row-gap">
+                  <span class="pts-pill">{t['story_points']}pt</span>
+                  <span class="small muted">{t['assignee_name']}</span>
+                  {LynIf(data['activeSprintId'] > 0, (
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      onClick={procedure begin
+                        let res := assignTaskSprint(t['id'], data['activeSprintId']);
+                        if res['ok'] then begin
+                          data := res['overview'];
+                          toast := 'Task moved to active sprint.';
+                        end;
+                      end}
+                    >
+                      + Active Sprint
+                    </button>
+                  ), LynNodeEmpty)}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {LynIf(truthy(modalOpen), (
+        <div
+          class="modal-backdrop"
+          style={'z-index:' + str(modalZ)}
+          onClick={procedure begin
+            z_index_release('modal');
+            modalOpen := false;
+          end}
+        >
+          <div class="modal-card" role="dialog" aria-modal="true" onClick={procedure(e) begin e.stopPropagation(); end}>
+            <div class="modal-head">
+              <h2>Plan New Sprint</h2>
+              <button
+                type="button"
+                class="icon-btn"
+                onClick={procedure begin
+                  z_index_release('modal');
+                  modalOpen := false;
+                end}
+              >
+                ×
+              </button>
+            </div>
+            <form
+              class="stack"
+              onSubmit={procedure(e) begin
+                e.preventDefault();
+                sErr := '';
+                let res := createSprint(data['project']['id'], sName, sGoal, sStart, sEnd);
+                if res['ok'] then begin
+                  data := res['overview'];
+                  toast := 'Created sprint ''' + str(sName) + '''.';
+                  z_index_release('modal');
+                  modalOpen := false;
+                end else begin
+                  sErr := coalesce(res['error'], 'Could not create sprint.');
+                end;
+              end}
+            >
+              <label class="field">
+                <span>Sprint Name</span>
+                <input type="text" value={sName} onInput={procedure(e) begin sName := e.target.value; end} placeholder="Sprint 16 · Mobile Push" required={True} />
+              </label>
+              <label class="field">
+                <span>Sprint Goal</span>
+                <input type="text" value={sGoal} onInput={procedure(e) begin sGoal := e.target.value; end} placeholder="Ship key milestone..." />
+              </label>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>Start Date</span>
+                  <input type="date" value={sStart} onInput={procedure(e) begin sStart := e.target.value; end} required={True} />
+                </label>
+                <label class="field">
+                  <span>End Date</span>
+                  <input type="date" value={sEnd} onInput={procedure(e) begin sEnd := e.target.value; end} required={True} />
+                </label>
+              </div>
+              {if truthy(sErr) then <div class="alert alert-danger">{sErr}</div> else null}
+              <div class="row-between">
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  onClick={procedure begin
+                    z_index_release('modal');
+                    modalOpen := false;
+                  end}
+                >
+                  Cancel
+                </button>
+                <button type="submit" class="btn btn-primary">Create Sprint</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ), LynNodeEmpty)}
+    </div>
+  );
+end;

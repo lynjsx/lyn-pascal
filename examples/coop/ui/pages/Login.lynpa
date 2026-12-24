@@ -1,0 +1,12 @@
+uses coop_auth_forms;
+
+// @Page('/login')
+function Login(props: TLynVal): TLynNode;
+begin
+  LynPageTitle('Sign In — BayaniCoop');
+  Result := (
+    <div class="auth-page">
+      <LoginCard />
+    </div>
+  );
+end;

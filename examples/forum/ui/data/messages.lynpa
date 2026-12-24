@@ -1,0 +1,240 @@
+// @Unit('forum_messages')
+uses forum_format, forum_markdown, forum_users_notify;
+
+function ConversationMembers(ConversationId: Int64; ExceptUserId: Int64 = 0): TLynVal;
+var
+  Rows, R: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery(
+    'SELECT u.* FROM conversation_members cm JOIN users u ON u.id = cm.user_id ' +
+    'WHERE cm.conversation_id = ? AND u.id != ? ORDER BY u.display_name',
+    [LynInt(ConversationId), LynInt(ExceptUserId)]
+  );
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    R := Rows.At[I];
+    Result.Push(UserRef(R.GetStr('username'), R.GetStr('display_name'), R.GetInt('hue')));
+  end;
+end;
+
+function ConversationList(UserId: Int64): TLynVal;
+var
+  Rows, C, Members: TLynVal;
+  I, J: SizeInt;
+  NamesStr: AnsiString;
+begin
+  Rows := DbQuery(
+    'SELECT c.*, cm.last_read_id, ' +
+    '(SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.id > cm.last_read_id AND m.user_id != ?) AS unread, ' +
+    '(SELECT body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body, ' +
+    '(SELECT u.display_name FROM messages m JOIN users u ON u.id = m.user_id WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_author ' +
+    'FROM conversations c JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ? ' +
+    'ORDER BY c.last_message_at DESC',
+    [LynInt(UserId), LynInt(UserId)]
+  );
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    C := Rows.At[I];
+    Members := ConversationMembers(C.GetInt('id'), UserId);
+    NamesStr := '';
+    for J := 0 to Members.Len - 1 do
+    begin
+      if J > 0 then NamesStr := NamesStr + ', ';
+      NamesStr := NamesStr + Members.At[J].GetStr('name');
+    end;
+    Result.Push(LynObj([
+      LynStr('id'), LynInt(C.GetInt('id')),
+      LynStr('subject'), LynStr(C.GetStr('subject')),
+      LynStr('lastMessageAt'), LynInt(C.GetInt('last_message_at')),
+      LynStr('unread'), LynInt(C.GetInt('unread')),
+      LynStr('preview'), LynStr(ExcerptText(C.GetStr('last_body'), 120)),
+      LynStr('lastAuthor'), LynStr(C.GetStr('last_author')),
+      LynStr('members'), Members,
+      LynStr('memberNames'), LynStr(NamesStr)
+    ]));
+  end;
+end;
+
+function MessagesAfter(ConversationId, AfterId: Int64): TLynVal;
+var
+  Rows, M: TLynVal;
+  I: SizeInt;
+  NowTs: Int64;
+begin
+  NowTs := UnixNow;
+  Rows := DbQuery(
+    'SELECT m.*, u.username, u.display_name, u.hue FROM messages m JOIN users u ON u.id = m.user_id ' +
+    'WHERE m.conversation_id = ? AND m.id > ? ORDER BY m.id',
+    [LynInt(ConversationId), LynInt(AfterId)]
+  );
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    M := Rows.At[I];
+    Result.Push(LynObj([
+      LynStr('id'), LynInt(M.GetInt('id')),
+      LynStr('html'), LynStr(M.GetStr('html')),
+      LynStr('body'), LynStr(M.GetStr('body')),
+      LynStr('createdAt'), LynInt(M.GetInt('created_at')),
+      LynStr('when'), LynStr(AgoStr(M.GetInt('created_at'), NowTs)),
+      LynStr('author'), UserRef(M.GetStr('username'), M.GetStr('display_name'), M.GetInt('hue')),
+      LynStr('userId'), LynInt(M.GetInt('user_id'))
+    ]));
+  end;
+end;
+
+function ConversationView(ConversationId, UserId: Int64): TLynVal;
+var
+  C, Members: TLynVal;
+  J: SizeInt;
+  NamesStr: AnsiString;
+begin
+  C := DbOne(
+    'SELECT c.*, cm.last_read_id FROM conversations c JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ? WHERE c.id = ?',
+    [LynInt(UserId), LynInt(ConversationId)]
+  );
+  if C.IsNull then Exit(LynNull);
+  Members := ConversationMembers(ConversationId, UserId);
+  NamesStr := '';
+  for J := 0 to Members.Len - 1 do
+  begin
+    if J > 0 then NamesStr := NamesStr + ', ';
+    NamesStr := NamesStr + Members.At[J].GetStr('name');
+  end;
+  Result := LynObj([
+    LynStr('id'), LynInt(C.GetInt('id')),
+    LynStr('subject'), LynStr(C.GetStr('subject')),
+    LynStr('members'), Members,
+    LynStr('memberNames'), LynStr(NamesStr),
+    LynStr('lastReadId'), LynInt(C.GetInt('last_read_id')),
+    LynStr('messages'), MessagesAfter(ConversationId, 0)
+  ]);
+end;
+
+procedure MarkConversationRead(ConversationId, UserId: Int64);
+begin
+  DbExec(
+    'UPDATE conversation_members SET last_read_id = (SELECT COALESCE(MAX(id), 0) FROM messages WHERE conversation_id = ?) ' +
+    'WHERE conversation_id = ? AND user_id = ?',
+    [LynInt(ConversationId), LynInt(ConversationId), LynInt(UserId)]
+  );
+end;
+
+procedure AssertCanMessage(const User: TLynVal);
+begin
+  if IsSuspended(User) then
+    ForumFail('Suspended accounts can''t send messages.', 403);
+  if User.GetInt('trust_level') < 1 then
+    ForumFail('Private messages unlock at trust level 1 (after 3 posts).', 403);
+end;
+
+function AddMessage(const User: TLynVal; ConversationId: Int64; const RawBody: AnsiString; AtTs: Int64 = 0): TLynVal;
+var
+  Body: AnsiString;
+  At, MsgId: Int64;
+  Seeding: Boolean;
+  List: TLynVal;
+begin
+  if DbOne('SELECT 1 AS x FROM conversation_members WHERE conversation_id = ? AND user_id = ?', [LynInt(ConversationId), LynInt(User.GetInt('id'))]).IsNull then
+    ForumFail('Conversation not found.', 404);
+  Body := Trim(RawBody);
+  if (Body = '') or (Length(Body) > 5000) then
+    ForumFail('Messages are 1 to 5000 characters.');
+  Seeding := AtTs > 0;
+  if (not Seeding) and IsSuspended(User) then
+    ForumFail('Suspended accounts can''t send messages.', 403);
+  if AtTs > 0 then At := AtTs else At := UnixNow;
+
+  MsgId := DbInsert(
+    'INSERT INTO messages (conversation_id, user_id, body, html, created_at) VALUES (?, ?, ?, ?, ?)',
+    [LynInt(ConversationId), LynInt(User.GetInt('id')), LynStr(Body), LynStr(RenderMarkdown(Body)), LynInt(At)]
+  );
+  DbExec('UPDATE conversations SET last_message_at = ? WHERE id = ?', [LynInt(At), LynInt(ConversationId)]);
+  DbExec('UPDATE conversation_members SET last_read_id = ? WHERE conversation_id = ? AND user_id = ?',
+    [LynInt(MsgId), LynInt(ConversationId), LynInt(User.GetInt('id'))]);
+
+  List := MessagesAfter(ConversationId, MsgId - 1);
+  if List.Len > 0 then Result := List.At[0] else Result := LynNull;
+end;
+
+function StartConversation(const User: TLynVal; const RawRecipients, RawSubject, RawBody: AnsiString; AtTs: Int64 = 0): Int64;
+var
+  Subject, Clean, Name: AnsiString;
+  Parts: TStringArray;
+  FoundIds: array of Int64;
+  Missing, Seen: TStringList;
+  I, J: SizeInt;
+  U: TLynVal;
+  At, Cid: Int64;
+begin
+  if AtTs = 0 then AssertCanMessage(User);
+  Subject := Trim(RawSubject);
+  if (Length(Subject) < 3) or (Length(Subject) > 100) then
+    ForumFail('Subjects are 3 to 100 characters.');
+  if Length(Trim(RawBody)) < 2 then
+    ForumFail('Write a message.');
+
+  Clean := StringReplace(RawRecipients, ',', ' ', [rfReplaceAll]);
+  Parts := SplitString(Clean, ' ');
+  Seen := TStringList.Create;
+  Missing := TStringList.Create;
+  FoundIds := nil;
+  try
+    for I := 0 to High(Parts) do
+    begin
+      Name := LowerCase(TrimLeftSet(Trim(Parts[I]), ['@']));
+      if (Name = '') or (Seen.IndexOf(Name) >= 0) then Continue;
+      Seen.Add(Name);
+    end;
+    if Seen.Count = 0 then ForumFail('Add at least one recipient.');
+    if Seen.Count > 8 then ForumFail('Up to 8 people per conversation.');
+
+    for I := 0 to Seen.Count - 1 do
+    begin
+      U := UserByName(Seen[I]);
+      if U.IsNull then Missing.Add('@' + Seen[I])
+      else
+      begin
+        J := Length(FoundIds);
+        SetLength(FoundIds, J + 1);
+        FoundIds[J] := U.GetInt('id');
+      end;
+    end;
+    if Missing.Count > 0 then
+    begin
+      Clean := '';
+      for I := 0 to Missing.Count - 1 do
+      begin
+        if I > 0 then Clean := Clean + ', ';
+        Clean := Clean + Missing[I];
+      end;
+      ForumFail('No member named ' + Clean + '.');
+    end;
+
+    if AtTs > 0 then At := AtTs else At := UnixNow;
+    LynDbInstance.BeginTx;
+    try
+      Cid := DbInsert(
+        'INSERT INTO conversations (subject, created_by, created_at, last_message_at) VALUES (?, ?, ?, ?)',
+        [LynStr(Subject), LynInt(User.GetInt('id')), LynInt(At), LynInt(At)]
+      );
+      DbExec('INSERT OR IGNORE INTO conversation_members (conversation_id, user_id) VALUES (?, ?)',
+        [LynInt(Cid), LynInt(User.GetInt('id'))]);
+      for I := 0 to High(FoundIds) do
+        DbExec('INSERT OR IGNORE INTO conversation_members (conversation_id, user_id) VALUES (?, ?)',
+          [LynInt(Cid), LynInt(FoundIds[I])]);
+      AddMessage(User, Cid, RawBody, At);
+      LynDbInstance.CommitTx;
+      Result := Cid;
+    except
+      LynDbInstance.RollbackTx;
+      raise;
+    end;
+  finally
+    Missing.Free;
+    Seen.Free;
+  end;
+end;

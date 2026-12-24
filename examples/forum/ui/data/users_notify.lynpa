@@ -1,0 +1,631 @@
+// @Unit('forum_users_notify')
+uses forum_format;
+
+function ForumFail(const Msg: AnsiString; Status: Integer = 422): TLynVal;
+begin
+  Result := LynNull;
+  raise ELynRpcError.Create(Status, Msg);
+end;
+
+function UserRef(const Username, DisplayName: AnsiString; Hue: Int64): TLynVal;
+begin
+  Result := LynObj([
+    LynStr('username'), LynStr(Username),
+    LynStr('name'), LynStr(DisplayName),
+    LynStr('initials'), LynStr(InitialsStr(DisplayName)),
+    LynStr('hue'), LynInt(Hue)
+  ]);
+end;
+
+function UserById(Id: Int64): TLynVal;
+begin
+  Result := DbOne('SELECT * FROM users WHERE id = ?', [LynInt(Id)]);
+end;
+
+function UserByName(const Username: AnsiString): TLynVal;
+begin
+  Result := DbOne('SELECT * FROM users WHERE username = ?', [LynStr(Username)]);
+end;
+
+function PublicUser(const U: TLynVal): TLynVal;
+begin
+  if U.IsNull then Exit(LynNull);
+  Result := LynObj([
+    LynStr('id'), LynInt(U.GetInt('id')),
+    LynStr('username'), LynStr(U.GetStr('username')),
+    LynStr('name'), LynStr(U.GetStr('display_name')),
+    LynStr('initials'), LynStr(InitialsStr(U.GetStr('display_name'))),
+    LynStr('role'), LynStr(U.GetStr('role')),
+    LynStr('reputation'), LynInt(U.GetInt('reputation')),
+    LynStr('trust'), LynInt(U.GetInt('trust_level')),
+    LynStr('hue'), LynInt(U.GetInt('hue')),
+    LynStr('bio'), LynStr(U.GetStr('bio')),
+    LynStr('location'), LynStr(U.GetStr('location')),
+    LynStr('postCount'), LynInt(U.GetInt('post_count')),
+    LynStr('threadCount'), LynInt(U.GetInt('thread_count')),
+    LynStr('solutionCount'), LynInt(U.GetInt('solution_count')),
+    LynStr('createdAt'), LynInt(U.GetInt('created_at')),
+    LynStr('lastSeenAt'), LynInt(U.GetInt('last_seen_at')),
+    LynStr('suspendedUntil'), LynInt(U.GetInt('suspended_until'))
+  ]);
+end;
+
+function IsStaff(const U: TLynVal): Boolean;
+var
+  R: AnsiString;
+begin
+  if U.IsNull or (U.Kind <> lvObj) then Exit(False);
+  R := LowerCase(U.GetStr('role'));
+  Result := (R = 'admin') or (R = 'moderator');
+end;
+
+function IsSuspended(const U: TLynVal): Boolean;
+begin
+  if U.IsNull or (U.Kind <> lvObj) then Exit(False);
+  Result := U.GetInt('suspended_until', 0) > UnixNow;
+end;
+
+function ValidUsername(const Username: AnsiString): Boolean;
+var
+  I: SizeInt;
+begin
+  if (Length(Username) < 3) or (Length(Username) > 20) then Exit(False);
+  if not (Username[1] in ['A'..'Z', 'a'..'z']) then Exit(False);
+  for I := 2 to Length(Username) do
+    if not (Username[I] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) then Exit(False);
+  Result := True;
+end;
+
+function CreateUser(const Username, DisplayName, Email, Password: AnsiString; const Role: AnsiString = 'member'; CreatedAt: Int64 = 0; const PreHash: AnsiString = ''): Int64;
+var
+  UName, DName, Em, LowU, PwdHash: AnsiString;
+  At: Int64;
+  Trust: Integer;
+begin
+  UName := Trim(Username);
+  DName := Trim(DisplayName);
+  if DName = '' then DName := UName;
+  Em := Trim(Email);
+  LowU := LowerCase(UName);
+
+  if not ValidUsername(UName) then
+    ForumFail('Usernames are 3 to 20 letters, digits or _, starting with a letter.');
+  if (LowU = 'admin') or (LowU = 'system') or (LowU = 'agora') or (LowU = 'moderator') or (LowU = 'everyone') or (LowU = 'here') then
+    ForumFail('That username is reserved.');
+  if (Pos('@', Em) <= 1) or (Pos('.', Copy(Em, Pos('@', Em), Length(Em))) <= 2) or (Pos(' ', Em) > 0) then
+    ForumFail('Enter a valid email address.');
+  if (PreHash = '') and (Length(Password) < 8) then
+    ForumFail('Passwords need at least 8 characters.');
+  if Length(DName) > 40 then
+    ForumFail('Display names are at most 40 characters.');
+  if not DbOne('SELECT 1 AS x FROM users WHERE username = ?', [LynStr(UName)]).IsNull then
+    ForumFail('That username is taken.');
+  if not DbOne('SELECT 1 AS x FROM users WHERE email = ?', [LynStr(Em)]).IsNull then
+    ForumFail('An account with that email already exists.');
+
+  if CreatedAt > 0 then At := CreatedAt else At := UnixNow;
+  if PreHash <> '' then PwdHash := PreHash else PwdHash := LynHashPassword(Password);
+  if Role = 'member' then Trust := 0 else Trust := 4;
+
+  Result := DbInsert(
+    'INSERT INTO users (username, display_name, email, password_hash, role, hue, created_at, last_seen_at, trust_level) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [LynStr(UName), LynStr(DName), LynStr(Em), LynStr(PwdHash), LynStr(Role), LynInt(SafeUserHue(UName)), LynInt(At), LynInt(At), LynInt(Trust)]
+  );
+  DbExec('INSERT OR IGNORE INTO user_badges (user_id, badge, awarded_at) VALUES (?, ?, ?)', [LynInt(Result), LynStr('welcome'), LynInt(At)]);
+end;
+
+function VerifyLogin(const Login, Password: AnsiString): TLynVal;
+var
+  Clean: AnsiString;
+  U: TLynVal;
+begin
+  Clean := Trim(Login);
+  U := DbOne('SELECT * FROM users WHERE username = ? OR email = ?', [LynStr(Clean), LynStr(Clean)]);
+  if U.IsNull then Exit(LynNull);
+  if not LynVerifyPassword(Password, U.GetStr('password_hash')) then Exit(LynNull);
+  Result := U;
+end;
+
+procedure TouchUser(const U: TLynVal);
+begin
+  if U.IsNull then Exit;
+  if UnixNow - U.GetInt('last_seen_at', 0) > 60 then
+    DbExec('UPDATE users SET last_seen_at = ? WHERE id = ?', [LynInt(UnixNow), LynInt(U.GetInt('id'))]);
+end;
+
+procedure NotifyUser(UserId: Int64; const NType: AnsiString; ActorId, ThreadId, PostId: Int64; const Detail: AnsiString = ''; AtTs: Int64 = 0);
+var
+  At: Int64;
+  AV, TV, PV: TLynVal;
+begin
+  if (ActorId > 0) and (ActorId = UserId) then Exit;
+  if AtTs > 0 then At := AtTs else At := UnixNow;
+  if ActorId > 0 then AV := LynInt(ActorId) else AV := LynNull;
+  if ThreadId > 0 then TV := LynInt(ThreadId) else TV := LynNull;
+  if PostId > 0 then PV := LynInt(PostId) else PV := LynNull;
+  DbExec(
+    'INSERT INTO notifications (user_id, type, actor_id, thread_id, post_id, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [LynInt(UserId), LynStr(NType), AV, TV, PV, LynStr(Detail), LynInt(At)]
+  );
+end;
+
+function NotifyPriority(const NType: AnsiString): Integer;
+begin
+  if NType = 'mention' then Exit(5);
+  if NType = 'quote' then Exit(4);
+  if NType = 'reply_post' then Exit(3);
+  if NType = 'reply' then Exit(2);
+  if NType = 'watching' then Exit(1);
+  Result := 0;
+end;
+
+procedure NotifyNewPost(const Post, Thread, Refs: TLynVal; AtTs: Int64 = 0);
+var
+  AuthorId, ThreadId, PostId, PostNum, ReplyToId, Uid, At: Int64;
+  Targets, Muted, Rows, Mentions, Quotes, Params, Parent: TLynVal;
+  I: SizeInt;
+  KeyStr, CurType: AnsiString;
+  P: TLynPair;
+  Prio: Integer;
+
+  procedure Want(TargetId: Int64; const Kind: AnsiString);
+  var
+    KS, OldK: AnsiString;
+  begin
+    if TargetId <= 0 then Exit;
+    KS := IntToStr(TargetId);
+    if not Targets.Has(KS) then
+      Targets[KS] := LynStr(Kind)
+    else
+    begin
+      OldK := Targets.GetStr(KS);
+      if NotifyPriority(Kind) > NotifyPriority(OldK) then
+        Targets[KS] := LynStr(Kind);
+    end;
+  end;
+begin
+  AuthorId := Post.GetInt('user_id');
+  ThreadId := Thread.GetInt('id');
+  PostId := Post.GetInt('id');
+  PostNum := Post.GetInt('number');
+  ReplyToId := Post.GetInt('reply_to_id', 0);
+  if AtTs > 0 then At := AtTs else At := UnixNow;
+  Targets := LynObj;
+
+  Mentions := Refs['mentions'];
+  if (Mentions.Kind = lvArr) and (Mentions.Len > 0) then
+  begin
+    for I := 0 to Mentions.Len - 1 do
+    begin
+      Rows := DbQuery('SELECT id, notify_mentions FROM users WHERE username = ?', [Mentions.At[I]]);
+      if (Rows.Len > 0) and (Rows.At[0].GetInt('notify_mentions', 1) = 1) then
+        Want(Rows.At[0].GetInt('id'), 'mention');
+    end;
+  end;
+
+  Quotes := Refs['quotes'];
+  if (Quotes.Kind = lvArr) and (Quotes.Len > 0) then
+  begin
+    for I := 0 to Quotes.Len - 1 do
+    begin
+      Parent := DbOne('SELECT user_id FROM posts WHERE id = ?', [Quotes.At[I]]);
+      if not Parent.IsNull then Want(Parent.GetInt('user_id'), 'quote');
+    end;
+  end;
+
+  if ReplyToId > 0 then
+  begin
+    Parent := DbOne('SELECT user_id FROM posts WHERE id = ?', [ReplyToId]);
+    if not Parent.IsNull then Want(Parent.GetInt('user_id'), 'reply_post');
+  end;
+
+  if PostNum > 1 then
+    Want(Thread.GetInt('user_id'), 'reply');
+
+  Rows := DbQuery('SELECT user_id FROM subscriptions WHERE thread_id = ? AND level = ''watching''', [LynInt(ThreadId)]);
+  for I := 0 to Rows.Len - 1 do
+    Want(Rows.At[I].GetInt('user_id'), 'watching');
+
+  Muted := LynObj;
+  Rows := DbQuery('SELECT user_id FROM subscriptions WHERE thread_id = ? AND level = ''muted''', [LynInt(ThreadId)]);
+  for I := 0 to Rows.Len - 1 do
+    Muted[IntToStr(Rows.At[I].GetInt('user_id'))] := LynBool(True);
+
+  for I := 0 to Targets.Len - 1 do
+  begin
+    P := LynPairAt(Targets, I);
+    Uid := StrToInt64Def(P.Key, 0);
+    CurType := P.Val.AsStr;
+    if (Uid <= 0) or (Uid = AuthorId) then Continue;
+    if Muted.Has(P.Key) and (CurType <> 'mention') then Continue;
+    NotifyUser(Uid, CurType, AuthorId, ThreadId, PostId, '', At);
+  end;
+  if Prio = -1 then ;
+  if Params.Kind = lvNull then ;
+  if KeyStr = '' then ;
+end;
+
+procedure NotifyReaction(PostOwner, ActorId, ThreadId, PostId: Int64; const Emoji: AnsiString);
+var
+  Owner, Existing: TLynVal;
+  CurDetail: AnsiString;
+begin
+  if PostOwner = ActorId then Exit;
+  Owner := DbOne('SELECT notify_reactions FROM users WHERE id = ?', [LynInt(PostOwner)]);
+  if Owner.IsNull or (Owner.GetInt('notify_reactions', 1) <> 1) then Exit;
+  Existing := DbOne('SELECT id, detail FROM notifications WHERE user_id = ? AND type = ''reaction'' AND post_id = ? AND read_at IS NULL',
+    [LynInt(PostOwner), LynInt(PostId)]);
+  if not Existing.IsNull then
+  begin
+    CurDetail := Existing.GetStr('detail');
+    if Pos(Emoji, CurDetail) = 0 then
+    begin
+      if CurDetail <> '' then CurDetail := CurDetail + ' ' + Emoji else CurDetail := Emoji;
+    end;
+    DbExec('UPDATE notifications SET actor_id = ?, detail = ?, created_at = ? WHERE id = ?',
+      [LynInt(ActorId), LynStr(CurDetail), LynInt(UnixNow), LynInt(Existing.GetInt('id'))]);
+    Exit;
+  end;
+  NotifyUser(PostOwner, 'reaction', ActorId, ThreadId, PostId, Emoji);
+end;
+
+function UnreadCounts(UserId: Int64): TLynVal;
+var
+  NCnt, MCnt: Int64;
+begin
+  NCnt := DbScalar('SELECT COUNT(*) FROM notifications WHERE user_id = ? AND read_at IS NULL', [LynInt(UserId)]).AsInt(0);
+  MCnt := DbScalar(
+    'SELECT COUNT(*) FROM conversation_members cm JOIN messages m ON m.conversation_id = cm.conversation_id ' +
+    'WHERE cm.user_id = ? AND m.id > cm.last_read_id AND m.user_id != ?',
+    [LynInt(UserId), LynInt(UserId)]
+  ).AsInt(0);
+  Result := LynObj([
+    LynStr('notifications'), LynInt(NCnt),
+    LynStr('messages'), LynInt(MCnt)
+  ]);
+end;
+
+function NotificationList(UserId: Int64; const Filter: AnsiString = 'all'; LimitCnt: Integer = 60): TLynVal;
+var
+  WhereExtra, UName, NType, Detail, ActorName, Href, TextStr: AnsiString;
+  Rows, Row, ActorObj, BInfo: TLynVal;
+  I: SizeInt;
+  NowTs, PostId, ThreadId: Int64;
+begin
+  if Filter = 'unread' then WhereExtra := 'AND n.read_at IS NULL'
+  else if Filter = 'replies' then WhereExtra := 'AND n.type IN (''reply'', ''reply_post'', ''quote'', ''watching'')'
+  else if Filter = 'mentions' then WhereExtra := 'AND n.type = ''mention'''
+  else if Filter = 'other' then WhereExtra := 'AND n.type IN (''reaction'', ''accepted'', ''badge'', ''trust'', ''mod'')'
+  else WhereExtra := '';
+
+  UName := LowerCase(DbScalar('SELECT username FROM users WHERE id = ?', [LynInt(UserId)]).AsStr);
+  NowTs := UnixNow;
+
+  Rows := DbQuery(
+    'SELECT n.*, a.username AS actor_username, a.display_name AS actor_name, a.hue AS actor_hue, t.title ' +
+    'FROM notifications n LEFT JOIN users a ON a.id = n.actor_id LEFT JOIN threads t ON t.id = n.thread_id ' +
+    'WHERE n.user_id = ? ' + WhereExtra + ' ORDER BY n.id DESC LIMIT ?',
+    [LynInt(UserId), LynInt(LimitCnt)]
+  );
+
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    Row := Rows.At[I];
+    NType := Row.GetStr('type');
+    Detail := Row.GetStr('detail');
+    if NType = 'badge' then
+    begin
+      BInfo := BadgeInfo(Detail);
+      Detail := BInfo.GetStr('icon') + ' ' + BInfo.GetStr('name');
+    end;
+    ActorName := Row.GetStr('actor_name');
+    if Row.GetStr('actor_username') <> '' then
+      ActorObj := UserRef(Row.GetStr('actor_username'), ActorName, Row.GetInt('actor_hue'))
+    else
+      ActorObj := LynNull;
+
+    PostId := Row.GetInt('post_id', 0);
+    ThreadId := Row.GetInt('thread_id', 0);
+    if PostId > 0 then Href := '/p/' + IntToStr(PostId)
+    else if ThreadId > 0 then Href := '/t/' + IntToStr(ThreadId)
+    else if (NType = 'badge') or (NType = 'trust') then Href := '/u/' + UName + '?tab=badges'
+    else Href := '/notifications';
+
+    TextStr := NotifText(NType, ActorName, Detail);
+    Result.Push(LynObj([
+      LynStr('id'), LynInt(Row.GetInt('id')),
+      LynStr('type'), LynStr(NType),
+      LynStr('icon'), LynStr(NotifIcon(NType)),
+      LynStr('text'), LynStr(TextStr),
+      LynStr('actor'), ActorObj,
+      LynStr('threadId'), LynVal(Row['thread_id']),
+      LynStr('postId'), LynVal(Row['post_id']),
+      LynStr('title'), LynStr(Row.GetStr('title')),
+      LynStr('detail'), LynStr(Detail),
+      LynStr('createdAt'), LynInt(Row.GetInt('created_at')),
+      LynStr('when'), LynStr(AgoStr(Row.GetInt('created_at'), NowTs)),
+      LynStr('read'), LynBool(not Row['read_at'].IsNull),
+      LynStr('href'), LynStr(Href)
+    ]));
+  end;
+end;
+
+procedure MarkNotificationsRead(UserId: Int64; const Ids: TLynVal);
+var
+  I: SizeInt;
+  NowTs: Int64;
+begin
+  NowTs := UnixNow;
+  if (Ids.Kind <> lvArr) or (Ids.Len = 0) then
+  begin
+    DbExec('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL', [LynInt(NowTs), LynInt(UserId)]);
+    Exit;
+  end;
+  for I := 0 to Ids.Len - 1 do
+    DbExec('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id = ?',
+      [LynInt(NowTs), LynInt(UserId), LynInt(Ids.At[I].AsInt(0))]);
+end;
+
+procedure AddReputation(UserId, Delta: Int64; const Reason: AnsiString; PostId: Int64 = 0; ActorId: Int64 = 0; AtTs: Int64 = 0);
+var
+  At, DayStart, TodaySum, EffDelta: Int64;
+  PV, AV: TLynVal;
+begin
+  if AtTs > 0 then At := AtTs else At := UnixNow;
+  EffDelta := Delta;
+  if (EffDelta > 0) and (Pos('upvote', Reason) = 1) then
+  begin
+    DayStart := At - (At mod 86400);
+    TodaySum := DbScalar(
+      'SELECT COALESCE(SUM(delta), 0) FROM reputation_events WHERE user_id = ? AND reason LIKE ''upvote%'' AND created_at >= ?',
+      [LynInt(UserId), LynInt(DayStart)]
+    ).AsInt(0);
+    if EffDelta > 200 - TodaySum then EffDelta := 200 - TodaySum;
+    if EffDelta < 0 then EffDelta := 0;
+  end;
+  if PostId > 0 then PV := LynInt(PostId) else PV := LynNull;
+  if ActorId > 0 then AV := LynInt(ActorId) else AV := LynNull;
+  DbExec(
+    'INSERT INTO reputation_events (user_id, delta, reason, post_id, actor_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [LynInt(UserId), LynInt(EffDelta), LynStr(Reason), PV, AV, LynInt(At)]
+  );
+  if EffDelta <> 0 then
+    DbExec('UPDATE users SET reputation = MAX(1, reputation + ?) WHERE id = ?', [LynInt(EffDelta), LynInt(UserId)]);
+end;
+
+function RefreshTrust(UserId: Int64): Integer;
+var
+  U: TLynVal;
+  Posts, Rep: Int64;
+  OldLvl, NewLvl: Integer;
+begin
+  U := UserById(UserId);
+  if U.IsNull then Exit(0);
+  Posts := U.GetInt('post_count');
+  Rep := U.GetInt('reputation');
+  OldLvl := Integer(U.GetInt('trust_level'));
+  if IsStaff(U) then NewLvl := 4
+  else if (Posts >= 50) and (Rep >= 250) then NewLvl := 3
+  else if (Posts >= 15) and (Rep >= 50) then NewLvl := 2
+  else if Posts >= 3 then NewLvl := 1
+  else NewLvl := 0;
+
+  if NewLvl <> OldLvl then
+  begin
+    DbExec('UPDATE users SET trust_level = ? WHERE id = ?', [LynInt(NewLvl), LynInt(UserId)]);
+    if NewLvl > OldLvl then
+      NotifyUser(UserId, 'trust', 0, 0, 0, 'You reached trust level ' + IntToStr(NewLvl) + '. New abilities are unlocked.');
+  end;
+  Result := NewLvl;
+end;
+
+procedure AwardBadges(UserId: Int64);
+var
+  U, HasRows, HasMap: TLynVal;
+  I: SizeInt;
+  NowTs: Int64;
+
+  procedure GrantIf(const Key: AnsiString; Cond: Boolean);
+  begin
+    if (not HasMap.Has(Key)) and Cond then
+    begin
+      DbExec('INSERT OR IGNORE INTO user_badges (user_id, badge, awarded_at) VALUES (?, ?, ?)',
+        [LynInt(UserId), LynStr(Key), LynInt(NowTs)]);
+      NotifyUser(UserId, 'badge', 0, 0, 0, Key, NowTs);
+      HasMap[Key] := LynBool(True);
+    end;
+  end;
+begin
+  U := UserById(UserId);
+  if U.IsNull then Exit;
+  NowTs := UnixNow;
+  HasRows := DbQuery('SELECT badge FROM user_badges WHERE user_id = ?', [LynInt(UserId)]);
+  HasMap := LynObj;
+  for I := 0 to HasRows.Len - 1 do
+    HasMap[HasRows.At[I].GetStr('badge')] := LynBool(True);
+
+  GrantIf('first-post', U.GetInt('post_count') >= 1);
+  GrantIf('conversationalist', U.GetInt('post_count') >= 25);
+  GrantIf('nice-answer', not DbOne('SELECT 1 AS x FROM posts WHERE user_id = ? AND score >= 3 AND deleted_at IS NULL', [LynInt(UserId)]).IsNull);
+  GrantIf('great-answer', not DbOne('SELECT 1 AS x FROM posts WHERE user_id = ? AND score >= 10 AND deleted_at IS NULL', [LynInt(UserId)]).IsNull);
+  GrantIf('solver', U.GetInt('solution_count') >= 1);
+  GrantIf('popular', not DbOne('SELECT 1 AS x FROM threads WHERE user_id = ? AND view_count >= 50 AND deleted_at IS NULL', [LynInt(UserId)]).IsNull);
+  GrantIf('pollster', not DbOne('SELECT 1 AS x FROM polls p JOIN threads t ON t.id = p.thread_id WHERE t.user_id = ?', [LynInt(UserId)]).IsNull);
+  GrantIf('appreciated', DbScalar('SELECT COUNT(*) FROM reactions r JOIN posts p ON p.id = r.post_id WHERE p.user_id = ? AND r.user_id != ?', [LynInt(UserId), LynInt(UserId)]).AsInt(0) >= 10);
+  GrantIf('regular', (U.GetInt('trust_level') >= 3) and (not IsStaff(U)));
+end;
+
+procedure SettleUser(UserId: Int64);
+begin
+  RefreshTrust(UserId);
+  AwardBadges(UserId);
+end;
+
+function UserBadges(UserId: Int64): TLynVal;
+var
+  Rows, R, Info: TLynVal;
+  I: SizeInt;
+  Key: AnsiString;
+begin
+  Rows := DbQuery('SELECT * FROM user_badges WHERE user_id = ? ORDER BY awarded_at DESC', [LynInt(UserId)]);
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    R := Rows.At[I];
+    Key := R.GetStr('badge');
+    Info := BadgeInfo(Key);
+    Result.Push(LynObj([
+      LynStr('badge'), LynStr(Key),
+      LynStr('name'), LynStr(Info.GetStr('name')),
+      LynStr('description'), LynStr(Info.GetStr('description')),
+      LynStr('tier'), LynStr(Info.GetStr('tier')),
+      LynStr('icon'), LynStr(Info.GetStr('icon')),
+      LynStr('awardedAt'), LynInt(R.GetInt('awarded_at'))
+    ]));
+  end;
+end;
+
+function ReputationSeries(UserId: Int64; Days: Integer = 60): TLynVal;
+var
+  StartTs, Before, Total, DayIdx: Int64;
+  Rows, ByDay: TLynVal;
+  I, D: Integer;
+begin
+  StartTs := UnixNow - Int64(Days) * 86400;
+  Before := DbScalar('SELECT COALESCE(SUM(delta), 0) FROM reputation_events WHERE user_id = ? AND created_at < ?',
+    [LynInt(UserId), LynInt(StartTs)]).AsInt(0);
+  Rows := DbQuery(
+    'SELECT (created_at - ?) / 86400 AS d, SUM(delta) AS s FROM reputation_events WHERE user_id = ? AND created_at >= ? GROUP BY d',
+    [LynInt(StartTs), LynInt(UserId), LynInt(StartTs)]
+  );
+  ByDay := LynObj;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    DayIdx := Rows.At[I].GetInt('d');
+    ByDay[IntToStr(DayIdx)] := LynInt(Rows.At[I].GetInt('s'));
+  end;
+  Result := LynArr;
+  Total := 1 + Before;
+  for D := 0 to Days - 1 do
+  begin
+    Total := Total + ByDay.GetInt(IntToStr(D), 0);
+    if Total < 1 then Result.Push(LynInt(1)) else Result.Push(LynInt(Total));
+  end;
+end;
+
+function ReputationHistory(UserId: Int64; LimitCnt: Integer = 15): TLynVal;
+var
+  Rows, R: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery(
+    'SELECT e.*, p.thread_id, t.title FROM reputation_events e ' +
+    'LEFT JOIN posts p ON p.id = e.post_id LEFT JOIN threads t ON t.id = p.thread_id ' +
+    'WHERE e.user_id = ? ORDER BY e.created_at DESC, e.id DESC LIMIT ?',
+    [LynInt(UserId), LynInt(LimitCnt)]
+  );
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    R := Rows.At[I];
+    Result.Push(LynObj([
+      LynStr('reason'), LynStr(R.GetStr('reason')),
+      LynStr('delta'), LynInt(R.GetInt('delta')),
+      LynStr('createdAt'), LynInt(R.GetInt('created_at')),
+      LynStr('postId'), R['post_id'],
+      LynStr('threadId'), R['thread_id'],
+      LynStr('title'), R['title']
+    ]));
+  end;
+end;
+
+function LeaderboardData(const Period: AnsiString = 'week'; LimitCnt: Integer = 25): TLynVal;
+var
+  SinceTs: Int64;
+  Rows, U: TLynVal;
+  I: SizeInt;
+begin
+  if Period = 'all' then
+    Rows := DbQuery('SELECT *, reputation AS gained FROM users ORDER BY reputation DESC, id LIMIT ?', [LynInt(LimitCnt)])
+  else
+  begin
+    if Period = 'month' then SinceTs := UnixNow - 30 * 86400 else SinceTs := UnixNow - 7 * 86400;
+    Rows := DbQuery(
+      'SELECT u.*, SUM(e.delta) AS gained FROM reputation_events e JOIN users u ON u.id = e.user_id ' +
+      'WHERE e.created_at >= ? GROUP BY u.id HAVING gained > 0 ORDER BY gained DESC, u.id LIMIT ?',
+      [LynInt(SinceTs), LynInt(LimitCnt)]
+    );
+    // Fallback to all-time if empty window
+    if Rows.Len = 0 then
+      Rows := DbQuery('SELECT *, reputation AS gained FROM users ORDER BY reputation DESC, id LIMIT ?', [LynInt(LimitCnt)]);
+  end;
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    U := PublicUser(Rows.At[I]);
+    U['gained'] := LynInt(Rows.At[I].GetInt('gained'));
+    Result.Push(U);
+  end;
+end;
+
+function OnlineUsers: TLynVal;
+var
+  Rows: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery('SELECT * FROM users WHERE last_seen_at >= ? ORDER BY last_seen_at DESC LIMIT 30', [LynInt(UnixNow - 900)]);
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+    Result.Push(PublicUser(Rows.At[I]));
+end;
+
+function SuggestUsers(const Prefix: AnsiString; LimitCnt: Integer = 6): TLynVal;
+var
+  Clean: AnsiString;
+  I: SizeInt;
+  Rows: TLynVal;
+begin
+  Clean := '';
+  for I := 1 to Length(Prefix) do
+    if Prefix[I] in ['A'..'Z', 'a'..'z', '0'..'9', '_'] then Clean := Clean + Prefix[I];
+  Rows := DbQuery(
+    'SELECT * FROM users WHERE username LIKE ? OR display_name LIKE ? ORDER BY post_count DESC LIMIT ?',
+    [LynStr(Clean + '%'), LynStr(Clean + '%'), LynInt(LimitCnt)]
+  );
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+    Result.Push(UserRef(Rows.At[I].GetStr('username'), Rows.At[I].GetStr('display_name'), Rows.At[I].GetInt('hue')));
+end;
+
+function UpdateProfileData(UserId: Int64; const DisplayName, Bio, Location: AnsiString; Hue: Integer; NotifyMentions, NotifyReactions: Boolean): TLynVal;
+var
+  DN, B, Loc: AnsiString;
+  NormHue: Integer;
+begin
+  DN := Trim(DisplayName);
+  if (DN = '') or (Length(DN) > 40) then
+    ForumFail('Display names are 1 to 40 characters.');
+  B := Trim(Bio);
+  if Length(B) > 600 then
+    ForumFail('Bios are at most 600 characters.');
+  Loc := Copy(Trim(Location), 1, 60);
+  NormHue := ((Hue mod 360) + 360) mod 360;
+  DbExec(
+    'UPDATE users SET display_name = ?, bio = ?, location = ?, hue = ?, notify_mentions = ?, notify_reactions = ? WHERE id = ?',
+    [LynStr(DN), LynStr(B), LynStr(Loc), LynInt(NormHue), LynInt(Ord(NotifyMentions)), LynInt(Ord(NotifyReactions)), LynInt(UserId)]
+  );
+  Result := PublicUser(UserById(UserId));
+end;
+
+procedure ChangePasswordData(UserId: Int64; const CurrentPwd, NewPwd: AnsiString);
+var
+  U: TLynVal;
+begin
+  U := UserById(UserId);
+  if U.IsNull or (not LynVerifyPassword(CurrentPwd, U.GetStr('password_hash'))) then
+    ForumFail('Your current password is not right.');
+  if Length(NewPwd) < 8 then
+    ForumFail('Passwords need at least 8 characters.');
+  DbExec('UPDATE users SET password_hash = ? WHERE id = ?', [LynStr(LynHashPassword(NewPwd)), LynInt(UserId)]);
+end;

@@ -1,0 +1,122 @@
+// @Unit('kanban_sidebar')
+uses kanban_actions;
+
+// @Component
+function SidebarControls(props: TLynVal): TLynNode;
+var
+  user, accounts, curPath, initialTheme, darkCss, theme, switcherOpen: TLynVal;
+begin
+  user := props['user'];
+  accounts := props['accounts'];
+  curPath := coalesce(props['curPath'], LynStr('/'));
+  initialTheme := coalesce(props['initialTheme'], LynStr('light'));
+  darkCss := LynStr(':root{--bg:#0b1120;--surface:#111827;--surface-2:#1e293b;--surface-3:#243247;--border:#26344d;--text:#f1f5f9;--muted:#94a3b8;--accent:#818cf8;--accent-soft:rgba(129,140,248,.16);--shadow:0 12px 32px rgba(0,0,0,.48)}');
+
+  theme := context('theme', initialTheme);
+  switcherOpen := state(False);
+
+  Result := (
+    <div>
+      {if theme = 'dark' then <style>{darkCss}</style> else null}
+
+      <div class="sidebar-tools">
+        <button
+          type="button"
+          class="btn btn-ghost btn-block"
+          onClick={procedure begin
+            let nxt := 'dark';
+            if theme = 'dark' then begin
+              nxt := 'light';
+            end;
+            theme := nxt;
+            setThemePref(nxt);
+          end}
+        >
+          {if theme = 'dark' then '☀ Light Theme' else '☾ Dark Theme'}
+        </button>
+        <a href="/_lyn/studio" class="btn btn-ghost btn-block" data-reload="true">
+          ⚙ Lyn Studio
+        </a>
+        <a href="/_lyn/admin" class="btn btn-ghost btn-block" data-reload="true">
+          🛡 Admin Console
+        </a>
+      </div>
+
+      <div class="persona-box" style="margin-top: 12px">
+        {LynIf(truthy(user), (
+          <div>
+            <div class="persona-row">
+              <div class="avatar" style={'background:' + str(user['avatar_color'])}>
+                {user['initials']}
+              </div>
+              <div class="persona-meta">
+                <div class="persona-name">{user['name']}</div>
+                <div class="persona-role">{upper(user['role'])} · {user['title']}</div>
+              </div>
+            </div>
+            <div class="persona-actions">
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                onClick={procedure begin switcherOpen := not switcherOpen; end}
+              >
+                {if switcherOpen then 'Hide' else 'Switch Role'}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                onClick={procedure begin
+                  signOutUser();
+                  navigate('/login', { reload: true });
+                end}
+              >
+                Sign Out
+              </button>
+            </div>
+            {LynIf(truthy(switcherOpen), (
+              <div class="persona-list">
+                {map(accounts, acc =>
+                  <button
+                    key={acc['id']}
+                    type="button"
+                    class={classes(['persona-opt', if acc['id'] = user['id'] then 'current' else ''])}
+                    onClick={procedure begin
+                      switchUser(acc['id']);
+                      switcherOpen := false;
+                      navigate(curPath, { reload: true });
+                    end}
+                  >
+                    <span>{acc['name']}</span>
+                    <span class="pill pill-subtle">{acc['role']}</span>
+                  </button>
+                )}
+              </div>
+            ), LynNodeEmpty)}
+          </div>
+        ), (
+          <a href="/login" class="btn btn-primary btn-block">Sign In</a>
+        ))}
+      </div>
+    </div>
+  );
+end;
+
+// @Component
+function ToastBar(props: TLynVal): TLynNode;
+var
+  toast, toastZ: TLynVal;
+begin
+  toast := context('toast', '');
+  toastZ := LynInt(z_index('toast'));
+
+  Result := (
+    <div>
+      {LynIf(truthy(toast), (
+        <div class="toast" style={'z-index:' + str(toastZ)}>
+          <span>{toast}</span>
+          <button type="button" class="toast-close" onClick={procedure begin toast := ''; end}>×</button>
+        </div>
+      ), LynNodeEmpty)}
+    </div>
+  );
+end;

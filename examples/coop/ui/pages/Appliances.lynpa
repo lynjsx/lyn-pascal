@@ -1,0 +1,32 @@
+uses coop_store, coop_auth, coop_shell, coop_appliances;
+
+// @Page('/appliances')
+function Appliances(props: TLynVal): TLynNode;
+var
+  m, data, badges, appCfg, quote, cfgs: TLynVal;
+  I: SizeInt;
+  firstPrice: Double;
+begin
+  m := CoopPageMember;
+  data := CoopGetLoanPageData(m.GetInt('id'));
+  if data.IsNull then LynPageRedirect('/login');
+  badges := CoopGetNavBadges(m.GetInt('id'));
+
+  cfgs := data['configs'];
+  appCfg := cfgs.At[0];
+  for I := 0 to cfgs.Len - 1 do
+    if cfgs.At[I].GetBool('isAppliance') and cfgs.At[I].GetBool('active') then
+    begin
+      appCfg := cfgs.At[I];
+      Break;
+    end;
+
+  firstPrice := get(data['appliances'].At[0], 'memberPrice', LynFloat(0)).AsFloat(0);
+  quote := CoopPreviewLoanQuote(appCfg.GetInt('id', 3), Max(1000.0, firstPrice - 2500.0), 12, 2500.0);
+
+  Result := (
+    <Shell title="Appliance Loans" subtitle="Finance Coop Mart appliances & laptops with flexible member terms" activePath="/appliances" member={data['member']} badges={badges}>
+      <AppliancePortal initial={data} appCfg={appCfg} initialQuote={quote} />
+    </Shell>
+  );
+end;

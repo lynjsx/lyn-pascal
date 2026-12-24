@@ -1,0 +1,7 @@
+[
+  {"name": "KitAlert", "version": "1.0.0", "category": "Feedback", "description": "A message with a tone, which its reader can close", "tags": ["alert", "message"]},
+  {"name": "KitCard", "version": "1.0.0", "category": "Layout", "description": "A box with a heading", "tags": ["card", "box"]},
+  {"name": "KitDialog", "version": "1.0.0", "category": "Overlay", "description": "A button that opens a dialog over the page", "tags": ["dialog", "modal"]},
+  {"name": "KitTable", "version": "1.0.0", "category": "Data", "description": "A table that its reader can search and sort", "tags": ["table", "search", "sort"]},
+  {"name": "KitTabs", "version": "1.0.0", "category": "Navigation", "description": "Several texts in one place, one of them shown", "tags": ["tabs"]}
+]

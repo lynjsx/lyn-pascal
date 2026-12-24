@@ -1,0 +1,305 @@
+// @Unit('coop_savings')
+uses coop_store, coop_auth;
+
+function SavingsWithFreshData(const M, Res: TLynVal): TLynVal;
+begin
+  if Res.GetBool('ok') then
+  begin
+    Result := Res.Clone;
+    Result['data'] := CoopGetSavingsPageData(M.GetInt('id'));
+  end
+  else
+    Result := Res;
+end;
+
+// @Rpc
+// @Auth
+function savingsDeposit(TargetMemberId: Int64; const AccountType: AnsiString; Amount: Double; const Note: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := SavingsWithFreshData(M, CoopDepositSavings(M.GetInt('id'), TargetMemberId, AccountType, Amount, Note));
+end;
+
+// @Rpc
+// @Auth
+function savingsWithdraw(const AccountType: AnsiString; Amount: Double; const Note: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := SavingsWithFreshData(M, CoopWithdrawSavings(M.GetInt('id'), AccountType, Amount, Note));
+end;
+
+// @Rpc
+// @Auth
+function savingsTransfer(const FromAccount, ToAccount: AnsiString; Amount: Double): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := SavingsWithFreshData(M, CoopTransferSavings(M.GetInt('id'), FromAccount, ToAccount, Amount));
+end;
+
+// @Rpc
+// @Auth
+function savingsPostDividends(SavingsPct, CbuPct: Double): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := SavingsWithFreshData(M, CoopDistributeDividends(M.GetInt('id'), SavingsPct, CbuPct));
+end;
+
+// @Component
+function SavingsManager(props: TLynVal): TLynNode;
+var
+  initial, canAdmin: TLynVal;
+  data, tab, targetMemberId, depAccount, depAmount, depNote: TLynVal;
+  wdrAccount, wdrAmount, wdrNote, trFrom, trTo, trAmount: TLynVal;
+  divSavingsRate, divCbuRate, busy, feedback, feedbackTone: TLynVal;
+begin
+  initial := props['initial'];
+  canAdmin := LynBool(initial['member'].GetBool('isEmployee') or initial['member'].GetBool('isDirector'));
+
+  data := state(initial);
+  tab := state(IfThen(canAdmin.AsBool, 'deposit', 'withdraw'));
+  targetMemberId := state(initial['member']['id']);
+  depAccount := state('regular_savings');
+  depAmount := state('2000');
+  depNote := state('');
+  wdrAccount := state('regular_savings');
+  wdrAmount := state('1000');
+  wdrNote := state('');
+  trFrom := state('regular_savings');
+  trTo := state('share_capital');
+  trAmount := state('1500');
+  divSavingsRate := state('1.5');
+  divCbuRate := state('4');
+  busy := state(False);
+  feedback := state('');
+  feedbackTone := state('info');
+
+  Result := (
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      <div class="grid grid-3">
+        <div class="stat-card">
+          <span class="stat-label">Share Capital (CBU)</span>
+          <span class="stat-value">₱{formatMoney(data['member']['shareCapital'])}</span>
+          <span class="stat-note">Determines maximum loan borrowing capacity</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Regular Savings</span>
+          <span class="stat-value">₱{formatMoney(data['member']['regularSavings'])}</span>
+          <span class="stat-note">Withdrawable & usable for Store / Loan payments</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Time Deposit</span>
+          <span class="stat-value">₱{formatMoney(data['member']['timeDeposit'])}</span>
+          <span class="stat-note">Higher-yield locked cooperative savings</span>
+        </div>
+      </div>
+
+      {LynIf(feedback <> '', (<div class={'alert alert-' + str(feedbackTone)}>{feedback}</div>), (null))}
+
+      <div class="card">
+        <div class="tabs" style="margin-bottom:16px;">
+          {LynIf(truthy(canAdmin), (<button type="button" class={if tab = 'deposit' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin tab := 'deposit'; end}>Deposit Funds</button>), (null))}
+          <button type="button" class={if tab = 'withdraw' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin tab := 'withdraw'; end}>Withdraw Funds</button>
+          <button type="button" class={if tab = 'transfer' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin tab := 'transfer'; end}>Transfer Accounts</button>
+          {LynIf(truthy(canAdmin), (<button type="button" class={if tab = 'dividends' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin tab := 'dividends'; end}>Post Interest & Dividends</button>), (null))}
+        </div>
+
+        {LynIf(tab = 'deposit', (
+          <form class="form-grid" onSubmit={procedure(e) begin
+            e.preventDefault();
+            busy := true;
+            let res := savingsDeposit(StrToIntDef(str(targetMemberId), 1), str(depAccount), num(depAmount), str(depNote));
+            busy := false;
+            if truthy(res['ok']) then begin
+              depNote := '';
+              feedbackTone := 'success';
+              feedback := 'Deposit recorded successfully.';
+              data := res['data'];
+            end else begin
+              feedback := coalesce(res['error'], 'Deposit failed.');
+              feedbackTone := 'danger';
+            end;
+          end}>
+            {LynIf(truthy(canAdmin), (
+              <div class="field">
+                <label for="dep-member">Member Account (Teller)</label>
+                <select id="dep-member" value={str(targetMemberId)} onChange={procedure(e) begin targetMemberId := StrToIntDef(e.target.value, 1); end}>
+                  {map(data['allMembers'], mem =>
+                    <option key={mem['id']} value={str(mem['id'])} selected={str(mem['id']) = str(targetMemberId)}>{mem['name']} ({mem['memberCode']})</option>
+                  )}
+                </select>
+              </div>
+            ), (null))}
+            <div class="field">
+              <label for="dep-acct">Target Account</label>
+              <select id="dep-acct" value={depAccount} onChange={procedure(e) begin depAccount := e.target.value; end}>
+                <option value="regular_savings">Regular Savings</option>
+                <option value="share_capital">Share Capital (CBU)</option>
+                <option value="time_deposit">Time Deposit</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="dep-amt">Amount (₱)</label>
+              <input id="dep-amt" type="number" min="100" step="100" value={depAmount} onInput={procedure(e) begin depAmount := e.target.value; end} required />
+            </div>
+            <div class="field">
+              <label for="dep-note">Reference / Note</label>
+              <input id="dep-note" value={depNote} onInput={procedure(e) begin depNote := e.target.value; end} placeholder="Payroll deduction / Cash deposit" />
+            </div>
+            <div class="field full">
+              <button class="btn btn-primary" type="submit" disabled={busy}>Record Deposit</button>
+            </div>
+          </form>
+        ), (LynIf(tab = 'withdraw', (
+          <form class="form-grid" onSubmit={procedure(e) begin
+            e.preventDefault();
+            busy := true;
+            let res := savingsWithdraw(str(wdrAccount), num(wdrAmount), str(wdrNote));
+            busy := false;
+            if truthy(res['ok']) then begin
+              wdrNote := '';
+              feedbackTone := 'success';
+              feedback := 'Withdrawal processed.';
+              data := res['data'];
+            end else begin
+              feedback := coalesce(res['error'], 'Withdrawal failed.');
+              feedbackTone := 'danger';
+            end;
+          end}>
+            <div class="field">
+              <label for="wdr-acct">Source Account</label>
+              <select id="wdr-acct" value={wdrAccount} onChange={procedure(e) begin wdrAccount := e.target.value; end}>
+                <option value="regular_savings">Regular Savings (₱{formatMoney(data['member']['regularSavings'])})</option>
+                <option value="time_deposit">Time Deposit (₱{formatMoney(data['member']['timeDeposit'])})</option>
+                <option value="share_capital">Share Capital (min ₱1,000 retained)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="wdr-amt">Amount (₱)</label>
+              <input id="wdr-amt" type="number" min="100" step="100" value={wdrAmount} onInput={procedure(e) begin wdrAmount := e.target.value; end} required />
+            </div>
+            <div class="field full">
+              <label for="wdr-note">Purpose / Note</label>
+              <input id="wdr-note" value={wdrNote} onInput={procedure(e) begin wdrNote := e.target.value; end} placeholder="Personal withdrawal" />
+            </div>
+            <div class="field full">
+              <button class="btn btn-primary" type="submit" disabled={busy}>Process Withdrawal</button>
+            </div>
+          </form>
+        ), (LynIf(tab = 'transfer', (
+          <form class="form-grid" onSubmit={procedure(e) begin
+            e.preventDefault();
+            busy := true;
+            let res := savingsTransfer(str(trFrom), str(trTo), num(trAmount));
+            busy := false;
+            if truthy(res['ok']) then begin
+              feedbackTone := 'success';
+              feedback := 'Internal account transfer completed.';
+              data := res['data'];
+            end else begin
+              feedback := coalesce(res['error'], 'Transfer failed.');
+              feedbackTone := 'danger';
+            end;
+          end}>
+            <div class="field">
+              <label for="tr-from">From Account</label>
+              <select id="tr-from" value={trFrom} onChange={procedure(e) begin trFrom := e.target.value; end}>
+                <option value="regular_savings">Regular Savings</option>
+                <option value="time_deposit">Time Deposit</option>
+                <option value="share_capital">Share Capital (CBU)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="tr-to">To Account</label>
+              <select id="tr-to" value={trTo} onChange={procedure(e) begin trTo := e.target.value; end}>
+                <option value="share_capital">Share Capital (CBU)</option>
+                <option value="regular_savings">Regular Savings</option>
+                <option value="time_deposit">Time Deposit</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="tr-amt">Transfer Amount (₱)</label>
+              <input id="tr-amt" type="number" min="100" step="100" value={trAmount} onInput={procedure(e) begin trAmount := e.target.value; end} required />
+            </div>
+            <div class="field full">
+              <button class="btn btn-primary" type="submit" disabled={busy}>Transfer Funds</button>
+            </div>
+          </form>
+        ), (
+          <form class="form-grid" onSubmit={procedure(e) begin
+            e.preventDefault();
+            busy := true;
+            let res := savingsPostDividends(num(divSavingsRate), num(divCbuRate));
+            busy := false;
+            if truthy(res['ok']) then begin
+              feedbackTone := 'success';
+              feedback := 'Posted ₱' + formatMoney(coalesce(res['totalPosted'], 0)) + ' in member interest & dividends.';
+              data := res['data'];
+            end else begin
+              feedback := coalesce(res['error'], 'Dividend posting failed.');
+              feedbackTone := 'danger';
+            end;
+          end}>
+            <div class="field">
+              <label for="div-sav">Regular Savings Interest Rate (%)</label>
+              <input id="div-sav" type="number" step="0.1" min="0" value={divSavingsRate} onInput={procedure(e) begin divSavingsRate := e.target.value; end} required />
+            </div>
+            <div class="field">
+              <label for="div-cbu">Share Capital Dividend Rate (%)</label>
+              <input id="div-cbu" type="number" step="0.1" min="0" value={divCbuRate} onInput={procedure(e) begin divCbuRate := e.target.value; end} required />
+            </div>
+            <div class="field full">
+              <button class="btn btn-primary" type="submit" disabled={busy}>Credit Interest & Dividends to All Active Members</button>
+            </div>
+          </form>
+        ))))))}
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Recent Savings & CBU Ledger</h2>
+          <a class="btn btn-sm" href="/balances">Full Balance View</a>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Ref</th>
+                <th>Account</th>
+                <th>Type</th>
+                <th>Note</th>
+                <th class="num">Amount</th>
+                <th class="num">Balance</th>
+              </tr>
+            </thead>
+            <tbody>
+              {map(data['transactions'], t =>
+                <tr key={t['id']}>
+                  <td class="mono">{Copy(str(t['createdAt']), 1, 10)}</td>
+                  <td class="mono">{t['reference']}</td>
+                  <td><span class="badge">{t['accountType']}</span></td>
+                  <td>{t['txnType']}</td>
+                  <td>{t['note']}</td>
+                  <td class="num">₱{formatMoney(t['amount'])}</td>
+                  <td class="num"><strong>₱{formatMoney(t['balanceAfter'])}</strong></td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+end;

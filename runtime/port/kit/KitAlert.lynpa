@@ -1,0 +1,21 @@
+// @Unit('kit_alert')
+
+// A message with a tone, which its reader can close.
+// <KitAlert tone="warning" title="Almost full"><p>12 seats are left.</p></KitAlert>
+// Tones: info, success, warning, danger.
+// @Component
+function KitAlert(props: TLynVal): TLynNode;
+var
+  shown, tone, title: TLynVal;
+begin
+  shown := state(True);
+  tone := props.GetStr('tone', 'info');
+  title := props.GetStr('title');
+  Result := (
+    <div class={'kit-alert kit-alert-' + tone} role="status" hidden={not shown} style="border:1px solid #cbd5e1;border-left-width:4px;border-radius:8px;padding:.75rem 1rem;margin:0 0 1rem">
+      <button type="button" aria-label="Close" style="float:right;border:0;background:none;cursor:pointer" onClick={procedure begin shown := False; end}>x</button>
+      <strong>{title}</strong>
+      {props['children']}
+    </div>
+  );
+end;

@@ -1,0 +1,176 @@
+// @Unit('forum_actions_account')
+uses forum_format, forum_users_notify, forum_data, forum_messages, forum_auth;
+
+// @Rpc
+// @Auth
+function unreadNow: TLynVal;
+begin
+  Result := UnreadCounts(RequireUser.GetInt('id'));
+end;
+
+// @Rpc
+// @Auth
+function loadNotifications(const filter: AnsiString; limitCnt: Integer): TLynVal;
+var
+  L: Integer;
+begin
+  L := limitCnt;
+  if L < 1 then L := 1;
+  if L > 100 then L := 100;
+  Result := NotificationList(RequireUser.GetInt('id'), filter, L);
+end;
+
+// @Rpc
+// @Auth
+function readNotifications(const ids: TLynVal): TLynVal;
+var
+  U: TLynVal;
+begin
+  U := RequireUser;
+  MarkNotificationsRead(U.GetInt('id'), ids);
+  Result := UnreadCounts(U.GetInt('id'));
+end;
+
+// @Rpc
+// @Auth
+function saveProfile(const displayName, bio, location: AnsiString; hue: Integer; notifyMentions, notifyReactions: Boolean): TLynVal;
+begin
+  Result := UpdateProfileData(RequireUser.GetInt('id'), displayName, bio, location, hue, notifyMentions, notifyReactions);
+end;
+
+// @Rpc
+// @Auth
+function savePassword(const currentPwd, newPwd, confirmPwd: AnsiString): AnsiString;
+begin
+  if newPwd <> confirmPwd then
+    ForumFail('The new passwords don''t match.', 422);
+  ChangePasswordData(RequireUser.GetInt('id'), currentPwd, newPwd);
+  Result := 'Password changed.';
+end;
+
+// @Rpc
+// @Auth
+function sendMessage(conversationId: Int64; const body: AnsiString): TLynVal;
+begin
+  Result := AddMessage(RequireUser, conversationId, body);
+end;
+
+// @Rpc
+// @Auth
+function pollMessages(conversationId, afterId: Int64): TLynVal;
+var
+  U: TLynVal;
+begin
+  U := RequireUser;
+  if ConversationView(conversationId, U.GetInt('id')).IsNull then
+    ForumFail('Conversation not found.', 404);
+  Result := MessagesAfter(conversationId, afterId);
+  MarkConversationRead(conversationId, U.GetInt('id'));
+end;
+
+// @Rpc
+// @Auth
+function newConversation(const toUsers, subject, body: AnsiString): AnsiString;
+var
+  Cid: Int64;
+begin
+  Cid := StartConversation(RequireUser, toUsers, subject, body);
+  Result := '/messages/' + IntToStr(Cid);
+end;
+
+// @Rpc
+// @Auth
+// @Permission('forum.moderate', 'Moderate community content', 'Moderation')
+function resolveReport(postId: Int64; const action, note: AnsiString): TLynVal;
+var
+  ModU: TLynVal;
+begin
+  ModU := RequireUser;
+  ResolveFlags(ModU, postId, action, Trim(note));
+  Result := ReportQueue('open');
+end;
+
+// @Rpc
+// @Auth
+// @Permission('forum.moderate', 'Moderate community content', 'Moderation')
+function suspendMember(userId: Int64; days: Integer; const reason: AnsiString): TLynVal;
+var
+  ModU: TLynVal;
+  D: Integer;
+begin
+  ModU := RequireUser;
+  if (days > 0) and (Trim(reason) = '') then
+    ForumFail('Give a reason: the member will see it.', 422);
+  D := days;
+  if D < 0 then D := 0;
+  if D > 365 then D := 365;
+  SuspendUser(ModU, userId, D, Trim(reason));
+  Result := AdminUserList('', 'recent');
+end;
+
+// @Rpc
+// @Auth('admin')
+// @Permission('forum.admin', 'Manage member roles and settings', 'Administration')
+function changeRole(userId: Int64; const role: AnsiString): TLynVal;
+begin
+  SetUserRole(RequireUser, userId, role);
+  Result := AdminUserList('', 'recent');
+end;
+
+// @Rpc
+// @Auth
+// @Permission('forum.moderate', 'Moderate community content', 'Moderation')
+function findMembers(const q, sort: AnsiString): TLynVal;
+begin
+  RequireStaff(RequireUser);
+  Result := AdminUserList(Trim(q), sort);
+end;
+
+{ --- Auto-Discovered Lyn Admin Console Panels ------------------------------------ }
+
+// @Rpc
+// @Auth('admin')
+// @Admin(group='Overview', type='metrics', title='Community Health', order=1)
+function adminCommunityStats: TLynVal;
+var
+  Stats, ModC: TLynVal;
+begin
+  Stats := ForumStats;
+  ModC := ModDashboardCounts;
+  Result := LynObj([
+    LynStr('threads'), Stats['threads'],
+    LynStr('posts'), Stats['posts'],
+    LynStr('members'), Stats['users'],
+    LynStr('solved'), Stats['solved'],
+    LynStr('posts_today'), Stats['postsToday'],
+    LynStr('open_flags'), ModC['openFlags'],
+    LynStr('hidden_posts'), ModC['hiddenPosts']
+  ]);
+end;
+
+// @Rpc
+// @Auth('admin')
+// @Admin(group='Content', type='table', title='Recent Discussions', order=2)
+function adminRecentThreads: TLynVal;
+var
+  Feed: TLynVal;
+begin
+  Feed := ThreadFeed(CurrentUser, LynObj([LynStr('sort'), LynStr('new'), LynStr('perPage'), LynInt(20)]));
+  Result := Feed['threads'];
+end;
+
+// @Rpc
+// @Auth('admin')
+// @Admin(group='Moderation', type='table', title='Open Flag Queue', order=3)
+function adminFlagQueue: TLynVal;
+begin
+  Result := ReportQueue('open');
+end;
+
+// @Rpc
+// @Auth('admin')
+// @Admin(group='Members', type='table', title='Members & Trust Levels', order=4)
+function adminMembers: TLynVal;
+begin
+  Result := AdminUserList('', 'reputation');
+end;

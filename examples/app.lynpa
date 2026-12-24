@@ -1,0 +1,173 @@
+// An app in one file: state, a function of the server, a list
+
+function pluralize(n: Int64; const singular, plural: AnsiString): AnsiString;
+begin
+  if n = 1 then Result := IntToStr(n) + ' ' + singular
+  else Result := IntToStr(n) + ' ' + plural;
+end;
+
+// @Rpc
+// @Public
+function pingServer(const message: AnsiString): AnsiString;
+begin
+  Result := 'Free Pascal 3.2.4 received "' + Trim(message) + '" at ' + FormatDateTime('hh:nn:ss', Now);
+end;
+
+// Pure zero-JS SSR component
+// @Component
+function Card(props: TLynVal): TLynNode;
+begin
+  Result := (
+    <section class="card">
+      <h2>{props['title']}</h2>
+      <div class="card-body">{props['children']}</div>
+    </section>
+  );
+end;
+
+// Reactive Counter island
+// @Component
+function Counter(props: TLynVal): TLynNode;
+var
+  initial, lbl, countVal: TLynVal;
+begin
+  initial := coalesce(props['initial'], LynInt(0));
+  lbl := coalesce(props['label'], LynStr('Clicks'));
+  countVal := state(initial);
+  Result := (
+    <div class="counter">
+      <p class="metric">
+        {lbl}: <strong>{countVal}</strong> (2x: {countVal * 2})
+      </p>
+      <div class="actions">
+        <button type="button" onClick={procedure begin countVal := countVal + 1; end}>+1</button>
+        <button type="button" onClick={procedure begin countVal := countVal - 1; end} disabled={countVal <= 0}>-1</button>
+        <button type="button" onClick={procedure begin countVal := initial; end}>Reset</button>
+      </div>
+    </div>
+  );
+end;
+
+// Interactive TodoList island
+// @Component
+function TodoList(props: TLynVal): TLynNode;
+var
+  draft, items: TLynVal;
+begin
+  draft := state('');
+  items := state(LynArr([LynStr('Write Pascal components'), LynStr('Compile HTML + JS')]));
+  Result := (
+    <div class="todo-app">
+      <form
+        class="todo-form"
+        onSubmit={procedure(e) begin
+          e.preventDefault();
+          if trimStr(draft) <> '' then begin
+            items := push(items, trimStr(draft));
+            draft := '';
+          end;
+        end}
+      >
+        <input
+          type="text"
+          placeholder="Add a task..."
+          value={draft}
+          onInput={procedure(e) begin draft := e.target.value; end}
+        />
+        <button type="submit" disabled={trimStr(draft) = ''}>Add</button>
+      </form>
+
+      <p class="summary">Total items: {count(items)}</p>
+
+      <ul class="todo-list">
+        {map(items, item =>
+          <li class="todo-item">
+            <span>{item}</span>
+            <button
+              type="button"
+              onClick={procedure begin items := filter(items, t => t <> item); end}
+            >
+              Remove
+            </button>
+          </li>
+        )}
+      </ul>
+    </div>
+  );
+end;
+
+// Server Function (RPC) demo island
+// @Component
+function ServerActionDemo(props: TLynVal): TLynNode;
+var
+  inputVal, reply: TLynVal;
+begin
+  inputVal := state('Hello from browser');
+  reply := state('Click "Call Pascal Server" to run pingServer() on the server.');
+  Result := (
+    <div class="server-demo">
+      <div class="todo-form">
+        <input
+          type="text"
+          value={inputVal}
+          onInput={procedure(e) begin inputVal := e.target.value; end}
+        />
+        <button
+          type="button"
+          onClick={procedure begin reply := pingServer(inputVal); end}
+        >
+          Call Pascal Server
+        </button>
+      </div>
+      <p class="summary">{reply}</p>
+    </div>
+  );
+end;
+
+// @Page('/')
+function App(props: TLynVal): TLynNode;
+var
+  heading, yearStr, noteStr, cssText: AnsiString;
+begin
+  heading := props.GetStr('heading', 'Lyn Pascal Showcase');
+  yearStr := FormatDateTime('yyyy', Now);
+  noteStr := pluralize(3, 'island', 'islands');
+  LynPageTitle(heading);
+  cssText :=
+    'body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 2rem; }' +
+    '.container { max-width: 720px; margin: 0 auto; display: grid; gap: 1.5rem; }' +
+    '.subtitle { color: #94a3b8; margin-top: -0.75rem; }' +
+    '.card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 1.25rem; }' +
+    '.card h2 { margin: 0 0 0.75rem; font-size: 1.15rem; color: #38bdf8; }' +
+    '.actions { display: flex; gap: 0.5rem; }' +
+    'button { background: #0284c7; color: #fff; border: 0; border-radius: 8px; padding: 0.45rem 0.9rem; cursor: pointer; font-weight: 600; }' +
+    'button:disabled { opacity: 0.4; cursor: not-allowed; }' +
+    'input { background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 0.45rem 0.75rem; flex: 1; }' +
+    '.todo-form { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }' +
+    '.todo-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }' +
+    '.todo-item { display: flex; justify-content: space-between; align-items: center; background: #0f172a; padding: 0.5rem 0.75rem; border-radius: 8px; }' +
+    '.todo-item button { background: #ef4444; padding: 0.25rem 0.6rem; font-size: 0.85rem; }' +
+    'footer { color: #64748b; font-size: 0.85rem; }';
+
+  Result := (
+    <main class="container">
+      <style>{cssText}</style>
+      <h1>{heading}</h1>
+      <p class="subtitle">Free Pascal components compiled into SSR HTML + reactive JS ({noteStr}).</p>
+
+      <Card title="Reactive Counter">
+        <Counter initial={3} label="Score" />
+      </Card>
+
+      <Card title="Interactive Todo List">
+        <TodoList />
+      </Card>
+
+      <Card title="Server Function (RPC)">
+        <ServerActionDemo />
+      </Card>
+
+      <footer>Built with Lyn Pascal &copy; {yearStr}</footer>
+    </main>
+  );
+end;

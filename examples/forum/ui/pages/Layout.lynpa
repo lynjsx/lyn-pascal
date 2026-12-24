@@ -1,0 +1,29 @@
+uses forum_auth, forum_header;
+
+// @Layout
+function Layout(props: TLynVal): TLynNode;
+var
+  viewer: TLynVal;
+begin
+  LynPageHead('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
+  LynPageHead('<link rel="stylesheet" href="/style.css">');
+  LynPageHead('<link rel="alternate" type="application/rss+xml" title="Agora: latest threads" href="/feed.xml">');
+  LynPageHead('<meta name="color-scheme" content="light dark">');
+  if not GPageState.HasTitle then LynPageTitle('Agora');
+  BootForumContext;
+  viewer := ViewerSummary;
+
+  Result := (
+    <>
+      <a class="skip-link" href="#main">Skip to content</a>
+      <SiteHeader viewer={viewer} />
+      <main id="main" class="page">{props['children']}</main>
+      <footer class="site-footer">
+        <span>Agora · a forum built with <a href="https://github.com/lynjsx/lyn-pascal">Lyn Pascal</a></span>
+        <span>
+          <a href="/feed.xml">RSS</a> · <a href="/api/v1/threads">JSON API</a> · <a href="/t/1">How this forum works</a>
+        </span>
+      </footer>
+    </>
+  );
+end;

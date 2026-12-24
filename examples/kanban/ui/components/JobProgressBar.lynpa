@@ -1,0 +1,36 @@
+// @Unit('kanban_job_bar')
+uses kanban_actions;
+
+// @Component
+function JobProgressBar(props: TLynVal): TLynNode;
+var
+  jobId, lbl, job: TLynVal;
+begin
+  jobId := props['jobId'];
+  lbl := coalesce(props['label'], LynStr('Background Job'));
+  job := state(props['job']);
+
+  Result := (
+    <div class={classes(['job-box', 'job-' + str(coalesce(job['status'], 'pending'))])}>
+      <div class="row-between">
+        <strong>{lbl} · #{jobId}</strong>
+        <span class={classes(['pill', 'pill-' + str(coalesce(job['status'], 'pending'))])}>
+          {upper(coalesce(job['status'], 'pending'))} · {coalesce(job['progress'], 0)}%
+        </span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" style={'width:' + str(coalesce(job['progress'], 0)) + '%'}></div>
+      </div>
+      <div class="small muted">{coalesce(job['message'], 'Waiting for worker...')}</div>
+      {if truthy(coalesce(job['summary'], '')) then
+        <div class="small ok-text">{job['summary']}</div>
+      else null}
+      {if truthy(coalesce(job['error'], '')) then
+        <div class="alert alert-danger">{job['error']}</div>
+      else null}
+      {if truthy(coalesce(job['download_url'], '')) and (job['status'] = 'completed') then
+        <a class="btn btn-primary btn-sm" href={job['download_url']} data-reload="true">⤓ Download Export CSV</a>
+      else null}
+    </div>
+  );
+end;

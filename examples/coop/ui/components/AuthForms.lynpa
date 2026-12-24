@@ -1,0 +1,167 @@
+// @Unit('coop_auth_forms')
+uses coop_auth;
+
+// @Component
+function LoginCard(props: TLynVal): TLynNode;
+var
+  email, password, error, busy: TLynVal;
+begin
+  email := state('');
+  password := state('');
+  error := state('');
+  busy := state(False);
+
+  Result := (
+    <div class="auth-card">
+      <div class="brand" style="padding:0; margin-bottom:16px;">
+        <div class="brand-mark">BC</div>
+        <div>
+          <div class="brand-title">BayaniCoop Portal</div>
+          <div class="brand-sub">Sign in to Savings, Loans, Store & Governance</div>
+        </div>
+      </div>
+
+      {LynIf(error <> '', (<div class="alert alert-danger" style="margin-bottom:14px;">{error}</div>), (null))}
+
+      <form class="form-grid" onSubmit={procedure(e) begin
+        e.preventDefault();
+        busy := true;
+        error := '';
+        let res := coopSignIn(email, password);
+        if truthy(res['ok']) then begin
+          navigate(coalesce(res['next'], '/'));
+        end else begin
+          error := coalesce(res['error'], 'Sign in failed.');
+          busy := false;
+        end;
+      end}>
+        <div class="field full">
+          <label for="login-email">Email Address</label>
+          <input id="login-email" type="email" name="email" value={email} onInput={procedure(e) begin email := e.target.value; end} required placeholder="elena@coop.local" />
+        </div>
+        <div class="field full">
+          <label for="login-pw">Password</label>
+          <input id="login-pw" type="password" name="password" value={password} onInput={procedure(e) begin password := e.target.value; end} required />
+        </div>
+        <div class="field full">
+          <button class="btn btn-primary" type="submit" disabled={busy}>{if truthy(busy) then 'Signing in…' else 'Sign In'}</button>
+        </div>
+      </form>
+
+      {if LynAuthDemoAllowed then <div style="margin-top:18px; border-top:1px solid var(--border); padding-top:14px;">
+        <div class="card-sub" style="font-weight:600;">Quick Demo Accounts (password: <span class="mono">coop1234</span>)</div>
+        <div class="demo-grid">
+          <button type="button" class="demo-btn" onClick={procedure begin email := 'elena@coop.local'; password := 'coop1234'; end}>
+            <span class="demo-name">Elena Santos</span>
+            <span class="demo-role">Board Chairperson</span>
+          </button>
+          <button type="button" class="demo-btn" onClick={procedure begin email := 'marco@coop.local'; password := 'coop1234'; end}>
+            <span class="demo-name">Marco Reyes</span>
+            <span class="demo-role">Employee · Loan Officer</span>
+          </button>
+          <button type="button" class="demo-btn" onClick={procedure begin email := 'carla@coop.local'; password := 'coop1234'; end}>
+            <span class="demo-name">Carla Mendoza</span>
+            <span class="demo-role">Regular Member</span>
+          </button>
+          <button type="button" class="demo-btn" onClick={procedure begin email := 'sofia@coop.local'; password := 'coop1234'; end}>
+            <span class="demo-name">Sofia Cruz</span>
+            <span class="demo-role">Store Clerk & Petty Cash</span>
+          </button>
+          <button type="button" class="demo-btn" onClick={procedure begin email := 'david@coop.local'; password := 'coop1234'; end}>
+            <span class="demo-name">David Lim</span>
+            <span class="demo-role">Board Treasurer & Accountant</span>
+          </button>
+          <button type="button" class="demo-btn" onClick={procedure begin email := 'ramon@coop.local'; password := 'coop1234'; end}>
+            <span class="demo-name">Ramon Torres</span>
+            <span class="demo-role">Board Director</span>
+          </button>
+        </div>
+      </div> else null}
+
+      <p style="margin-top:16px; font-size:0.88rem; text-align:center;">
+        Not a member yet? <a href="/signup">Apply for Coop Membership</a>
+      </p>
+    </div>
+  );
+end;
+
+// @Component
+function SignupCard(props: TLynVal): TLynNode;
+var
+  form, error, busy: TLynVal;
+begin
+  form := state(LynObj([
+    LynStr('name'), LynStr(''),
+    LynStr('email'), LynStr(''),
+    LynStr('phone'), LynStr(''),
+    LynStr('department'), LynStr(''),
+    LynStr('address'), LynStr(''),
+    LynStr('pledgedShareCapital'), LynStr('5000'),
+    LynStr('password'), LynStr('')
+  ]));
+  error := state('');
+  busy := state(False);
+
+  Result := (
+    <div class="auth-card">
+      <div class="brand" style="padding:0; margin-bottom:16px;">
+        <div class="brand-mark">BC</div>
+        <div>
+          <div class="brand-title">New Member Signup</div>
+          <div class="brand-sub">Submit membership application for Staff / Board approval</div>
+        </div>
+      </div>
+
+      {LynIf(error <> '', (<div class="alert alert-danger" style="margin-bottom:14px;">{error}</div>), (null))}
+
+      <form class="form-grid" onSubmit={procedure(e) begin
+        e.preventDefault();
+        busy := true;
+        error := '';
+        let res := coopSignUp(form);
+        if truthy(res['ok']) then begin
+          navigate(coalesce(res['next'], '/pending'));
+        end else begin
+          error := coalesce(res['error'], 'Unable to register.');
+          busy := false;
+        end;
+      end}>
+        <div class="field">
+          <label for="su-name">Full Name</label>
+          <input id="su-name" name="name" required placeholder="Juan Dela Cruz" value={form['name']} onInput={procedure(e) begin form := merge(form, { name: e.target.value }); end} />
+        </div>
+        <div class="field">
+          <label for="su-email">Email</label>
+          <input id="su-email" type="email" name="email" required placeholder="juan@coop.local" value={form['email']} onInput={procedure(e) begin form := merge(form, { email: e.target.value }); end} />
+        </div>
+        <div class="field">
+          <label for="su-phone">Mobile Number</label>
+          <input id="su-phone" name="phone" placeholder="0917-123-4567" value={form['phone']} onInput={procedure(e) begin form := merge(form, { phone: e.target.value }); end} />
+        </div>
+        <div class="field">
+          <label for="su-dept">Department / Group</label>
+          <input id="su-dept" name="department" placeholder="Logistics / Engineering" value={form['department']} onInput={procedure(e) begin form := merge(form, { department: e.target.value }); end} />
+        </div>
+        <div class="field full">
+          <label for="su-addr">Residential Address</label>
+          <input id="su-addr" name="address" placeholder="Street, Barangay, City" value={form['address']} onInput={procedure(e) begin form := merge(form, { address: e.target.value }); end} />
+        </div>
+        <div class="field">
+          <label for="su-pledge">Initial Share Capital Pledge (₱)</label>
+          <input id="su-pledge" type="number" name="pledgedShareCapital" min="500" step="500" required value={form['pledgedShareCapital']} onInput={procedure(e) begin form := merge(form, { pledgedShareCapital: e.target.value }); end} />
+        </div>
+        <div class="field">
+          <label for="su-pw">Password (min 4 chars)</label>
+          <input id="su-pw" type="password" name="password" required minlength="4" value={form['password']} onInput={procedure(e) begin form := merge(form, { password: e.target.value }); end} />
+        </div>
+        <div class="field full">
+          <button class="btn btn-primary" type="submit" disabled={busy}>Submit Membership Application</button>
+        </div>
+      </form>
+
+      <p style="margin-top:16px; font-size:0.88rem; text-align:center;">
+        Already registered? <a href="/login">Sign In</a>
+      </p>
+    </div>
+  );
+end;

@@ -1,0 +1,189 @@
+uses kanban_actions;
+
+// @Page('/jobs')
+function Jobs(props: TLynVal): TLynNode;
+var
+  user, initJobs, initProjects, isLead, firstJob: TLynVal;
+  jobList, activeJob, busy, errMsg, toast, selectedProjectId: TLynVal;
+begin
+  user := CurrentUser;
+  if user.IsNull then
+    LynPageRedirect('/login');
+
+  isLead := LynBool(IsLeadUser(user));
+  initJobs := listKanbanJobs;
+  initProjects := ListProjects;
+  if initJobs.Len > 0 then firstJob := initJobs.At[0] else firstJob := LynNull;
+
+  LynPageTitle('Background Jobs — SprintFlow');
+
+  jobList := state(initJobs);
+  activeJob := state(firstJob);
+  busy := state(LynBool(False));
+  errMsg := state(LynStr(''));
+  toast := context('toast', '');
+  selectedProjectId := state(LynInt(1));
+
+  Result := (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Background Jobs & Queue Worker</h1>
+          <p class="muted">Durable SQLite job queue (<code>LynQueueDispatch</code> / <code>LynQueueWork</code>) with live progress tracking</p>
+        </div>
+        <div class="head-actions">
+          <select
+            class="compact-select"
+            value={str(selectedProjectId)}
+            onChange={procedure(e) begin selectedProjectId := strtointdef(e.target.value, 1); end}
+          >
+            {map(initProjects, proj =>
+              <option key={proj['id']} value={str(proj['id'])} selected={selectedProjectId = proj['id']}>
+                {proj['code']} · {proj['name']}
+              </option>
+            )}
+          </select>
+          <button
+            type="button"
+            class="btn btn-primary"
+            disabled={busy}
+            onClick={procedure begin
+              busy := true;
+              errMsg := '';
+              let res := dispatchProjectExport(selectedProjectId);
+              if res['ok'] then begin
+                activeJob := res['job'];
+                jobList := res['jobs'];
+                toast := 'Dispatched & completed CSV export job #' + str(res['jobId']) + '.';
+              end else begin
+                errMsg := coalesce(res['error'], 'Export dispatch failed.');
+              end;
+              busy := false;
+            end}
+          >
+            ⤓ Dispatch CSV Export
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            disabled={busy}
+            onClick={procedure begin
+              busy := true;
+              errMsg := '';
+              let res := dispatchCleanupJob(selectedProjectId);
+              if res['ok'] then begin
+                activeJob := res['job'];
+                jobList := res['jobs'];
+                toast := 'Cleanup & snapshot job #' + str(res['jobId']) + ' finished.';
+              end else begin
+                errMsg := coalesce(res['error'], 'Cleanup dispatch failed.');
+              end;
+              busy := false;
+            end}
+          >
+            🧹 Cleanup & Snapshot
+          </button>
+          {LynIf(truthy(isLead), (
+            <button
+              type="button"
+              class="btn btn-ghost"
+              disabled={busy}
+              onClick={procedure begin
+                busy := true;
+                errMsg := '';
+                let res := dispatchAutoBalance(selectedProjectId);
+                if res['ok'] then begin
+                  activeJob := res['job'];
+                  jobList := res['jobs'];
+                  toast := 'Auto-balance job #' + str(res['jobId']) + ' completed.';
+                end else begin
+                  errMsg := coalesce(res['error'], 'Auto-balance failed.');
+                end;
+                busy := false;
+              end}
+            >
+              ⚡ Auto-Balance Sprint
+            </button>
+          ), LynNodeEmpty)}
+        </div>
+      </header>
+
+      {if truthy(errMsg) then <div class="alert alert-danger">{errMsg}</div> else null}
+
+      {if truthy(activeJob) then
+        <div class={classes(['job-box', 'job-' + str(coalesce(activeJob['status'], 'pending'))])}>
+          <div class="row-between">
+            <strong>Latest Job · #{activeJob['id']} ({activeJob['name']})</strong>
+            <span class={classes(['pill', 'pill-' + str(coalesce(activeJob['status'], 'pending'))])}>
+              {coalesce(activeJob['status_upper'], 'PENDING')} · {coalesce(activeJob['progress'], 0)}%
+            </span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" style={'width:' + str(coalesce(activeJob['progress'], 0)) + '%'}></div>
+          </div>
+          <div class="small muted">{coalesce(activeJob['message'], 'Waiting for worker...')}</div>
+          {if truthy(coalesce(activeJob['summary'], '')) then
+            <div class="small ok-text">{activeJob['summary']}</div>
+          else null}
+          {if truthy(coalesce(activeJob['error'], '')) then
+            <div class="alert alert-danger">{activeJob['error']}</div>
+          else null}
+          <div class="row-gap">
+            {if truthy(coalesce(activeJob['download_url'], '')) and (activeJob['status'] = 'completed') then
+              <a class="btn btn-primary btn-sm" href={activeJob['download_url']} data-reload="true">⤓ Download Export CSV</a>
+            else null}
+            <a class="btn btn-ghost btn-sm" href={'/jobs/' + str(activeJob['id'])}>Open Monitor →</a>
+          </div>
+        </div>
+      else null}
+
+      <section class="panel">
+        <div class="row-between">
+          <h2>Job History ({count(jobList)})</h2>
+          <button
+            type="button"
+            class="btn btn-sm btn-ghost"
+            disabled={busy}
+            onClick={procedure begin
+              busy := true;
+              let res := processKanbanJobs(5);
+              if res['ok'] then begin
+                jobList := res['jobs'];
+                if count(jobList) > 0 then begin
+                  activeJob := jobList[0];
+                end;
+                toast := 'Worker processed ' + str(res['processed']) + ' pending job(s).';
+              end;
+              busy := false;
+            end}
+          >
+            ↻ Tick Dev Worker
+          </button>
+        </div>
+
+        {if count(jobList) = 0 then
+          <p class="small muted">No background jobs dispatched yet. Dispatch an export, cleanup, or auto-balance job above.</p>
+        else
+          <div class="activity-list">
+            {map(jobList, j =>
+              <div key={j['id']} class="activity-row">
+                <div class="row-gap">
+                  <strong>#{j['id']}</strong>
+                  <span class={classes(['pill', 'pill-' + str(j['status'])])}>{j['status_upper']} · {j['progress']}%</span>
+                  <span>{j['name']}</span>
+                  <span class="small muted">{j['message']}</span>
+                </div>
+                <div class="row-gap">
+                  {if truthy(coalesce(j['download_url'], '')) and (j['status'] = 'completed') then
+                    <a href={j['download_url']} class="btn btn-sm btn-primary" data-reload="true">⤓ CSV</a>
+                  else null}
+                  <a href={'/jobs/' + str(j['id'])} class="btn btn-sm btn-ghost">Inspect</a>
+                </div>
+              </div>
+            )}
+          </div>
+        }
+      </section>
+    </div>
+  );
+end;

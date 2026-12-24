@@ -1,0 +1,316 @@
+uses roster_actions;
+
+// @Page('/staff')
+function Staff(props: TLynVal): TLynNode;
+var
+  user, isManager, defaultDeptId: TLynVal;
+  initDir, dir, toast, deptFilter, search: TLynVal;
+  modalOpen, modalZ, eId, eName, eEmail, eDeptId, eRole, eTitle, eRate, eMax, eSkills, eErr, eBusy: TLynVal;
+  roleStr, deptParam, qParam: AnsiString;
+begin
+  user := current_persona;
+  if user.IsNull then
+    LynPageRedirect('/login');
+
+  roleStr := LowerCase(user.GetStr('role', ''));
+  isManager := LynBool((roleStr = 'manager') or (roleStr = 'lead') or (roleStr = 'admin'));
+
+  deptParam := UpperCase(Trim(props.GetStr('dept', 'ALL')));
+  if deptParam = '' then deptParam := 'ALL';
+  qParam := props.GetStr('q', '');
+
+  initDir := list_staff_directory;
+  if initDir['departments'].Len > 0 then defaultDeptId := initDir['departments'].At[0]['id']
+  else defaultDeptId := LynInt(1);
+
+  LynPageTitle('Staff & Departments (' + IntToStr(initDir['employees'].Len) + ') — ShiftGrid');
+
+  dir := state(initDir);
+  toast := context('toast', LynStr(''));
+  deptFilter := state(deptParam);
+  search := state(qParam);
+
+  modalOpen := state(False);
+  modalZ := state(z_index('modal'));
+  eId := state(0);
+  eName := state('');
+  eEmail := state('');
+  eDeptId := state(defaultDeptId);
+  eRole := state('staff');
+  eTitle := state('');
+  eRate := state(32.0);
+  eMax := state(40);
+  eSkills := state('');
+  eErr := state('');
+  eBusy := state(False);
+
+  Result := (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Staff & Departments</h1>
+          <p class="muted">Utilization for week of {dir['weekLabel']} · Skills, pay rates & weekly hour caps</p>
+        </div>
+        {(isManager) ? (
+          <button
+            type="button"
+            class="btn btn-primary"
+            onClick={procedure begin
+              eId := 0;
+              eName := '';
+              eEmail := '';
+              eDeptId := defaultDeptId;
+              eRole := 'staff';
+              eTitle := '';
+              eRate := 32.0;
+              eMax := 40;
+              eSkills := '';
+              eErr := '';
+              modalZ := z_index_next('modal');
+              modalOpen := true;
+            end}
+          >
+            + Add Employee
+          </button>
+        ) : (null)}
+      </header>
+
+      <section class="dept-cards">
+        {map(dir['departments'], d =>
+          <button
+            key={d['id']}
+            type="button"
+            class={classes(['dept-card', if deptFilter = d['code'] then 'active' else ''])}
+            onClick={procedure begin
+              if deptFilter = d['code'] then begin
+                deptFilter := 'ALL';
+              end else begin
+                deptFilter := d['code'];
+              end;
+            end}
+          >
+            <div class="row-between">
+              <strong><span class="dot" style={'background:' + str(d['color'])}></span>{d['name']}</strong>
+              <span class="pill pill-subtle">{d['code']}</span>
+            </div>
+            <div class="small muted">Min {d['min_daily_staff']}/day · Budget ${d['budget_fmt']}/wk</div>
+          </button>
+        )}
+      </section>
+
+      <div class="toolbar">
+        <input
+          type="search"
+          class="search-input"
+          placeholder="Search staff by name, title, or skill (e.g. ACLS)..."
+          value={search}
+          onInput={procedure(e) begin search := e.target.value; end}
+        />
+        {(deptFilter <> 'ALL') ? (
+          <button
+            type="button"
+            class="btn btn-sm btn-ghost"
+            onClick={procedure begin deptFilter := 'ALL'; end}
+          >
+            Clear {deptFilter} Filter
+          </button>
+        ) : (null)}
+      </div>
+
+      <div class="staff-grid">
+        {map(filter(dir['employees'], emp => ((deptFilter = 'ALL') or (emp['dept_code'] = deptFilter)) and ((trimStr(search) = '') or containsText(emp['search_blob'], trimStr(search)))), emp =>
+          <article key={emp['id']} class={classes(['staff-card', if not emp['active_bool'] then 'inactive' else ''])}>
+            <div class="row-between">
+              <div class="row-gap">
+                <div class="avatar" style={'background:' + str(emp['dept_color'])}>
+                  {emp['initials']}
+                </div>
+                <div>
+                  <strong>{emp['name']}</strong>
+                  <div class="small muted">{emp['title']} · {emp['dept_code']}</div>
+                </div>
+              </div>
+              <span class={classes(['pill', if emp['active_bool'] then 'pill-ok' else 'pill-subtle'])}>
+                {if emp['active_bool'] then emp['role_upper'] else 'INACTIVE'}
+              </span>
+            </div>
+
+            <div class="staff-stats">
+              <div><span class="muted">Rate</span><strong>${emp['rate_fmt']}/h</strong></div>
+              <div><span class="muted">Cap</span><strong>{emp['max_hours_week']}h/wk</strong></div>
+              <div><span class="muted">Scheduled</span><strong>{emp['week_hours']}h ({emp['util_pct']}%)</strong></div>
+            </div>
+
+            <div class="progress-track">
+              <div
+                class={classes(['progress-fill', if emp['util_pct'] > 100 then 'fill-danger' else ''])}
+                style={'width:' + str(emp['util_bar_pct']) + '%'}
+              ></div>
+            </div>
+
+            <div class="skill-row">
+              {map(emp['skill_list'], sk =>
+                <span key={sk} class="pill pill-subtle">{sk}</span>
+              )}
+            </div>
+
+            {(isManager) ? (
+              <div class="row-between" style="margin-top:10px">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-ghost"
+                  onClick={procedure begin
+                    eId := emp['id'];
+                    eName := emp['name'];
+                    eEmail := emp['email'];
+                    eDeptId := emp['department_id'];
+                    eRole := emp['role'];
+                    eTitle := emp['title'];
+                    eRate := emp['hourly_rate'];
+                    eMax := emp['max_hours_week'];
+                    eSkills := emp['skills'];
+                    eErr := '';
+                    modalZ := z_index_next('modal');
+                    modalOpen := true;
+                  end}
+                >
+                  Edit Profile
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-ghost"
+                  onClick={procedure begin
+                    try begin
+                      let activeNow := toggle_employee_active(emp['id']);
+                      dir := list_staff_directory();
+                      if activeNow then begin
+                        toast := 'Employee reactivated.';
+                      end else begin
+                        toast := 'Employee deactivated.';
+                      end;
+                    end catch (err) begin
+                      toast := coalesce(err.message, str(err));
+                    end;
+                  end}
+                >
+                  {if emp['active_bool'] then 'Deactivate' else 'Reactivate'}
+                </button>
+              </div>
+            ) : (null)}
+          </article>
+        )}
+      </div>
+
+      {(modalOpen) ? (
+        <div
+          class="modal-backdrop"
+          style={'z-index:' + str(modalZ)}
+          onClick={procedure begin
+            z_index_release('modal');
+            modalOpen := false;
+          end}
+        >
+          <div class="modal-card" role="dialog" aria-modal="true" onClick={procedure(e) begin e.stopPropagation(); end}>
+            <div class="modal-head">
+              <h2>{if eId > 0 then 'Edit Employee' else 'Add Employee'}</h2>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                onClick={procedure begin
+                  z_index_release('modal');
+                  modalOpen := false;
+                end}
+              >
+                ×
+              </button>
+            </div>
+            <form
+              class="stack"
+              onSubmit={procedure(e) begin
+                e.preventDefault();
+                eBusy := true;
+                eErr := '';
+                try begin
+                  save_employee(eId, eName, eEmail, eDeptId, eRole, eTitle, num(eRate, 32), strtoint(eMax), eSkills);
+                  dir := list_staff_directory();
+                  if eId > 0 then begin
+                    toast := 'Updated ' + str(eName) + '.';
+                  end else begin
+                    toast := 'Added ' + str(eName) + ' to roster.';
+                  end;
+                  z_index_release('modal');
+                  modalOpen := false;
+                end catch (err) begin
+                  eErr := coalesce(err.message, str(err));
+                end;
+                eBusy := false;
+              end}
+            >
+              <div class="form-grid">
+                <label class="field">
+                  <span>Full Name</span>
+                  <input type="text" value={eName} onInput={procedure(e) begin eName := e.target.value; end} required />
+                </label>
+                <label class="field">
+                  <span>Work Email</span>
+                  <input type="email" value={eEmail} onInput={procedure(e) begin eEmail := e.target.value; end} required />
+                </label>
+                <label class="field">
+                  <span>Department</span>
+                  <select value={eDeptId} onChange={procedure(e) begin eDeptId := strtoint(e.target.value); end}>
+                    {map(dir['departments'], d =>
+                      <option key={d['id']} value={d['id']}>{d['name']}</option>
+                    )}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Role</span>
+                  <select value={eRole} onChange={procedure(e) begin eRole := e.target.value; end}>
+                    <option value="staff">Staff</option>
+                    <option value="lead">Lead</option>
+                    <option value="manager">Manager</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Job Title</span>
+                  <input type="text" value={eTitle} onInput={procedure(e) begin eTitle := e.target.value; end} required />
+                </label>
+                <label class="field">
+                  <span>Hourly Rate (USD)</span>
+                  <input type="number" step="0.5" min="10" value={eRate} onInput={procedure(e) begin eRate := num(e.target.value, 32); end} required />
+                </label>
+                <label class="field">
+                  <span>Max Hours / Week</span>
+                  <input type="number" min="8" max="72" value={eMax} onInput={procedure(e) begin eMax := strtoint(e.target.value); end} required />
+                </label>
+                <label class="field">
+                  <span>Skills (comma-separated)</span>
+                  <input type="text" value={eSkills} onInput={procedure(e) begin eSkills := e.target.value; end} placeholder="ACLS,Triage,EHR" />
+                </label>
+              </div>
+              {(str(eErr) <> '') ? (<div class="alert alert-danger">{eErr}</div>) : (null)}
+              <div class="modal-foot">
+                <span></span>
+                <div class="row-gap">
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    onClick={procedure begin
+                      z_index_release('modal');
+                      modalOpen := false;
+                    end}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" class="btn btn-primary" disabled={eBusy}>
+                    {if eBusy then 'Saving...' else 'Save Employee'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : (null)}
+    </div>
+  );
+end;

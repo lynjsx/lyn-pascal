@@ -1,0 +1,18 @@
+uses coop_store, coop_auth, coop_shell, coop_employees;
+
+// @Page('/employees')
+function Employees(props: TLynVal): TLynNode;
+var
+  m, data, badges: TLynVal;
+begin
+  m := CoopPageMember;
+  data := CoopGetEmployeesPortalData(m.GetInt('id'));
+  if data.IsNull then LynPageRedirect('/'); // for staff and the board
+  badges := CoopGetNavBadges(m.GetInt('id'));
+
+  Result := (
+    <Shell title="Employees & Loan Configuration" subtitle="Staff directory, role management, configurable loan parameters & store inventory" activePath="/employees" member={data['actor']} badges={badges}>
+      <EmployeesPortal initial={data} />
+    </Shell>
+  );
+end;

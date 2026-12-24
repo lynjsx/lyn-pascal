@@ -1,0 +1,90 @@
+uses kanban_actions, kanban_sidebar;
+
+// @Layout
+function Layout(props: TLynVal): TLynNode;
+var
+  user, accounts, projects: TLynVal;
+  curPath, themePref: AnsiString;
+  isLogin: Boolean;
+begin
+  user := CurrentUser;
+  accounts := LynArr;
+  if LynAuthDemoAllowed then accounts := DemoUsers;
+  projects := ListProjects;
+  curPath := LynPagePath;
+  isLogin := curPath = '/login';
+  themePref := CurrentThemePref;
+
+  if not GPageState.HasTitle then
+    LynPageTitle('SprintFlow — Native Lyn Pascal Kanban & Project Management');
+  LynPageHead('<link rel="stylesheet" href="/style.css">');
+  if themePref = 'dark' then
+    LynPageHead('<meta name="theme-color" content="#0b1120">')
+  else
+    LynPageHead('<meta name="theme-color" content="#f4f6fb">');
+
+  Result := (
+    <div class={classes(['app-shell', if isLogin then 'auth-shell' else ''])}>
+      {if not isLogin then
+        <aside class="sidebar">
+          <div class="brand">
+            <span class="brand-mark">SF</span>
+            <div>
+              <div class="brand-name">SprintFlow</div>
+              <div class="brand-sub">Lyn Pascal Kanban</div>
+            </div>
+          </div>
+
+          <div class="nav-section">Workspace</div>
+          <nav class="nav-list">
+            <a href="/" class={classes(['nav-item', if curPath = '/' then 'active' else ''])}>
+              <span class="nav-ic">◫</span>
+              <span>Kanban Board</span>
+            </a>
+            <a href="/sprints" class={classes(['nav-item', if curPath = '/sprints' then 'active' else ''])}>
+              <span class="nav-ic">⟳</span>
+              <span>Sprints & Backlog</span>
+            </a>
+            <a href="/team" class={classes(['nav-item', if curPath = '/team' then 'active' else ''])}>
+              <span class="nav-ic">◎</span>
+              <span>Team & Digest</span>
+            </a>
+            <a href="/insights" class={classes(['nav-item', if curPath = '/insights' then 'active' else ''])}>
+              <span class="nav-ic">◩</span>
+              <span>Insights & Cron</span>
+            </a>
+            <a href="/jobs" class={classes(['nav-item', if (curPath = '/jobs') or startsWith(curPath, '/jobs/') then 'active' else ''])}>
+              <span class="nav-ic">⚡</span>
+              <span>Background Jobs</span>
+            </a>
+          </nav>
+
+          <div class="nav-section">Projects</div>
+          <div class="proj-list">
+            {map(projects, p =>
+              <a
+                key={p['id']}
+                href={'/?project=' + str(p['code'])}
+                class="proj-item"
+              >
+                <span class="dot" style={'background:' + str(p['color'])}></span>
+                <span class="proj-name">{p['name']}</span>
+                <span class="proj-badge">{p['open_count']}</span>
+              </a>
+            )}
+          </div>
+
+          <div class="sidebar-spacer"></div>
+
+          <SidebarControls user={user} accounts={accounts} curPath={curPath} initialTheme={themePref} />
+        </aside>
+      else null}
+
+      <main class={classes(['main-area', if isLogin then 'auth-main' else ''])}>
+        {props['children']}
+      </main>
+
+      <ToastBar />
+    </div>
+  );
+end;

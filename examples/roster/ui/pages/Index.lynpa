@@ -1,0 +1,813 @@
+uses roster_scheduler, roster_actions;
+
+// @Page('/')
+function Index(props: TLynVal): TLynNode;
+var
+  user, isManager, weekIso, yearNum, defaultDeptId, defaultDate: TLynVal;
+  initRoster, initForecast, initHolidays: TLynVal;
+  roster, forecast, holidays, deptFilter, search, activeView, country: TLynVal;
+  autoJob, autoLoading, autoErr, toast: TLynVal;
+  modalOpen, modalZ, editId, editEmpId, editDeptId, editDate: TLynVal;
+  editStart, editEnd, editBreak, editType, editStatus, editNotes: TLynVal;
+  modalError, modalSaving, conflictInfo: TLynVal;
+  roleStr, weekParam, deptParam, qParam, viewParam, openPrefix, deptTag: AnsiString;
+  openTotal: Int64;
+begin
+  user := current_persona;
+  if user.IsNull then
+    LynPageRedirect('/login');
+
+  roleStr := LowerCase(user.GetStr('role', ''));
+  isManager := LynBool((roleStr = 'manager') or (roleStr = 'lead') or (roleStr = 'admin'));
+
+  weekParam := props.GetStr('week', '');
+  deptParam := UpperCase(Trim(props.GetStr('dept', 'ALL')));
+  if deptParam = '' then deptParam := 'ALL';
+  qParam := props.GetStr('q', '');
+  viewParam := props.GetStr('view', 'grid');
+  if viewParam <> 'coverage' then viewParam := 'grid';
+
+  initRoster := list_week_roster(weekParam);
+  weekIso := initRoster['week'];
+  yearNum := initRoster['year'];
+  initForecast := get_week_forecast(weekIso.AsStr);
+  initHolidays := get_week_holidays(Integer(yearNum.AsInt(YearOf(Date))), 'US');
+
+  if initRoster['departments'].Len > 0 then
+    defaultDeptId := initRoster['departments'].At[0]['id']
+  else
+    defaultDeptId := LynInt(1);
+
+  if initRoster['days'].Len > 0 then
+    defaultDate := initRoster['days'].At[0]['date']
+  else
+    defaultDate := weekIso;
+
+  openTotal := initRoster['summary'].GetInt('open', 0);
+  if openTotal > 0 then openPrefix := '(' + IntToStr(openTotal) + ' open) ' else openPrefix := '';
+  if deptParam <> 'ALL' then deptTag := ' · ' + deptParam else deptTag := '';
+  LynPageTitle(openPrefix + 'Roster ' + initRoster.GetStr('weekLabel') + deptTag + ' — ShiftGrid');
+
+  roster := state(initRoster);
+  forecast := state(initForecast);
+  holidays := state(initHolidays);
+  deptFilter := state(deptParam);
+  search := state(qParam);
+  activeView := state(viewParam);
+  country := state('US');
+
+  autoJob := state(LynNull);
+  autoLoading := state(False);
+  autoErr := state('');
+  toast := context('toast', LynStr(''));
+
+  modalOpen := state(False);
+  modalZ := state(z_index('modal'));
+  editId := state(0);
+  editEmpId := state(0);
+  editDeptId := state(defaultDeptId);
+  editDate := state(defaultDate);
+  editStart := state('08:00');
+  editEnd := state('16:30');
+  editBreak := state(30);
+  editType := state('morning');
+  editStatus := state('draft');
+  editNotes := state('');
+  modalError := state('');
+  modalSaving := state(False);
+  conflictInfo := state(LynObj([
+    LynStr('hard'), LynArr,
+    LynStr('warnings'), LynArr,
+    LynStr('hours'), LynFloat(8.0)
+  ]));
+
+  Result := (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <div class="week-nav">
+            <a href={'/?week=' + str(roster['prevWeek'])} class="btn btn-sm btn-ghost">← Prev</a>
+            <h1 class="week-title">{roster['weekLabel']}</h1>
+            <a href={'/?week=' + str(roster['nextWeek'])} class="btn btn-sm btn-ghost">Next →</a>
+            <a href="/" class="btn btn-sm btn-ghost">This Week</a>
+          </div>
+          <p class="muted">
+            Live synced roster · Click any cell to schedule · Native Lyn Pascal
+          </p>
+        </div>
+
+        <div class="head-actions">
+          {(isManager) ? (
+            <div class="head-actions">
+              <button
+                type="button"
+                class="btn btn-ghost"
+                onClick={procedure begin
+                  try begin
+                    let r := copy_previous_week(weekIso);
+                    roster := list_week_roster(weekIso);
+                    forecast := get_week_forecast(weekIso);
+                    let skipTxt := '.';
+                    if r['skipped'] > 0 then begin
+                      skipTxt := ' (' + str(r['skipped']) + ' skipped due to conflicts).';
+                    end;
+                    toast := 'Copied ' + str(r['copied']) + ' shift(s) from previous week' + skipTxt;
+                  end catch (err) begin
+                    toast := coalesce(err.message, str(err));
+                  end;
+                end}
+              >
+                ⧉ Copy Prev Week
+              </button>
+              <button
+                type="button"
+                class="btn btn-ghost"
+                disabled={autoLoading}
+                onClick={procedure begin
+                  autoLoading := true;
+                  autoErr := '';
+                  toast := 'Auto-Fill Open Shifts job started in durable Queue...';
+                  try begin
+                    let d := dispatch_auto_schedule(weekIso);
+                    autoJob := d;
+                    roster := list_week_roster(weekIso);
+                    forecast := get_week_forecast(weekIso);
+                    toast := 'Auto-Fill job #' + str(d['jobId']) + ' finished!';
+                  end catch (err) begin
+                    autoErr := coalesce(err.message, str(err));
+                  end;
+                  autoLoading := false;
+                end}
+              >
+                {if autoLoading then '⚡ Auto-Filling...' else '⚡ Auto-Fill Open Shifts'}
+              </button>
+              <button
+                type="button"
+                class="btn btn-ghost"
+                onClick={procedure begin
+                  try begin
+                    let cnt := publish_week(weekIso);
+                    roster := list_week_roster(weekIso);
+                    forecast := get_week_forecast(weekIso);
+                    if cnt > 0 then begin
+                      toast := 'Published ' + str(cnt) + ' draft shift(s) for ' + str(roster['weekLabel']) + '.';
+                    end else begin
+                      toast := 'No draft shifts to publish.';
+                    end;
+                  end catch (err) begin
+                    toast := coalesce(err.message, str(err));
+                  end;
+                end}
+              >
+                ✓ Publish Drafts ({roster['summary']['draft']})
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                onClick={procedure begin
+                  editId := 0;
+                  editEmpId := 0;
+                  editDeptId := defaultDeptId;
+                  editDate := defaultDate;
+                  editStart := '08:00';
+                  editEnd := '16:30';
+                  editBreak := 30;
+                  editType := 'morning';
+                  editStatus := 'open';
+                  editNotes := '';
+                  modalError := '';
+                  modalZ := z_index_next('modal');
+                  modalOpen := true;
+                  conflictInfo := preview_shift_conflicts(0, defaultDate, '08:00', '16:30', 30, 0);
+                end}
+              >
+                + New Shift
+              </button>
+            </div>
+          ) : (
+            <span class="pill pill-info">Staff View · Claim open shifts below</span>
+          )}
+        </div>
+      </header>
+
+      {(autoJob <> null) ? (
+        <div class="alert alert-ok row-between">
+          <span>
+            Auto-Fill job <strong>#{autoJob['jobId']}</strong> finished!
+          </span>
+          <div class="row-gap">
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost"
+              onClick={procedure begin
+                roster := list_week_roster(weekIso);
+                forecast := get_week_forecast(weekIso);
+              end}
+            >
+              ↻ Sync Grid
+            </button>
+            <a href={'/jobs/' + str(autoJob['jobId'])} class="btn btn-sm btn-primary">Inspect Job Report →</a>
+          </div>
+        </div>
+      ) : (null)}
+
+      {(str(autoErr) <> '') ? (<div class="alert alert-danger">{autoErr}</div>) : (null)}
+
+      <section class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-label">Assigned Shifts</div>
+          <div class="kpi-val">{roster['summary']['assigned']}</div>
+          <div class="kpi-sub">{roster['summary']['published']} published · {roster['summary']['draft']} draft</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Open Shifts</div>
+          <div class={classes(['kpi-val', if roster['summary']['open'] > 0 then 'text-warn' else ''])}>
+            {roster['summary']['open']}
+          </div>
+          <div class="kpi-sub">Ready to claim or auto-fill</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Weekly Hours & OT</div>
+          <div class="kpi-val">{roster['summary']['hours']}h</div>
+          <div class={classes(['kpi-sub', if roster['summary']['overtime'] > 0 then 'text-danger' else ''])}>
+            {if roster['summary']['overtime'] > 0 then str(roster['summary']['overtime']) + 'h overtime (1.5×)' else '0h overtime'}
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Projected Budget</div>
+          <div class="kpi-val">${coalesce(forecast['projectedCostFmt'], roster['summary']['cost_int_fmt'])}</div>
+          <div class="kpi-sub">
+            {forecast['budgetPct']}% of ${forecast['totalBudgetFmt']} · {forecast['understaffedDays']} understaffed day(s)
+          </div>
+        </div>
+      </section>
+
+      <section class="toolbar">
+        <div class="dept-pills">
+          <button
+            type="button"
+            class={classes(['chip', if deptFilter = 'ALL' then 'active' else ''])}
+            onClick={procedure begin deptFilter := 'ALL'; end}
+          >
+            All Depts
+          </button>
+          {map(roster['departments'], d =>
+            <button
+              key={d['id']}
+              type="button"
+              class={classes(['chip', if deptFilter = d['code'] then 'active' else ''])}
+              onClick={procedure begin deptFilter := d['code']; end}
+            >
+              <span class="dot" style={'background:' + str(d['color'])}></span>
+              {d['code']}
+            </button>
+          )}
+        </div>
+
+        <div class="toolbar-right">
+          <input
+            type="search"
+            class="search-input"
+            placeholder="Filter employee, role, skill..."
+            value={search}
+            onInput={procedure(e) begin search := e.target.value; end}
+          />
+          <select
+            class="compact-select"
+            value={country}
+            onChange={procedure(e) begin
+              let nextC := e.target.value;
+              country := nextC;
+              holidays := get_week_holidays(yearNum, nextC);
+            end}
+          >
+            <option value="US" selected={country = 'US'}>Holidays: US</option>
+            <option value="PH" selected={country = 'PH'}>Holidays: PH</option>
+            <option value="GB" selected={country = 'GB'}>Holidays: UK</option>
+          </select>
+          <div class="seg">
+            <button
+              type="button"
+              class={classes(['seg-btn', if activeView = 'grid' then 'active' else ''])}
+              onClick={procedure begin activeView := 'grid'; end}
+            >
+              Grid
+            </button>
+            <button
+              type="button"
+              class={classes(['seg-btn', if activeView = 'coverage' then 'active' else ''])}
+              onClick={procedure begin activeView := 'coverage'; end}
+            >
+              Coverage
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {(activeView = 'grid') ? (
+        <div class="roster-wrap">
+          <table class="roster-table">
+            <thead>
+              <tr>
+                <th class="col-emp">
+                  Employee ({count(filter(roster['employees'], emp => ((deptFilter = 'ALL') or (emp['dept_code'] = deptFilter)) and ((trimStr(search) = '') or containsText(emp['search_blob'], trimStr(search)))))})
+                </th>
+                {map(roster['days'], d =>
+                  <th key={d['date']} class={classes(['col-day', if d['isToday'] then 'today' else '', if d['isWeekend'] then 'weekend' else ''])}>
+                    <div class="day-head">
+                      <span class="day-dow">{d['dow']}</span>
+                      <span class="day-num">{d['month']} {d['dayNum']}</span>
+                    </div>
+                    {(find(holidays, h => h['date'] = d['date']) <> null) ? (
+                      <div class="holiday-pill" title={str(get(find(holidays, h => h['date'] = d['date']), 'localName', 'Holiday'))}>
+                        ★ {get(find(holidays, h => h['date'] = d['date']), 'localName', 'Holiday')}
+                      </div>
+                    ) : (null)}
+                  </th>
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="open-row">
+                <td class="emp-cell">
+                  <div class="emp-title">
+                    <span class="open-badge">OPEN</span>
+                    <strong>Unassigned Shifts</strong>
+                  </div>
+                  <div class="muted small">
+                    {if isManager then 'Click to assign or Auto-Fill' else 'Click Claim to pick up'}
+                  </div>
+                </td>
+                {map(roster['days'], d =>
+                  <td key={d['date']} class={classes(['shift-cell', if d['isWeekend'] then 'weekend' else ''])}>
+                    {map(filter(get(roster['openShifts'], str(d['date']), null), sh => (deptFilter = 'ALL') or (sh['dept_code'] = deptFilter)), sh =>
+                      <div key={sh['id']} class="shift-pill shift-open" style={'border-left-color:' + str(sh['dept_color'])}>
+                        <div class="shift-top">
+                          <span class="shift-time">{sh['start_time']}–{sh['end_time']}</span>
+                          <span class="shift-dept">{sh['dept_code']}</span>
+                        </div>
+                        <div class="shift-meta">{sh['hours']}h · {coalesce(sh['notes'], 'Open')}</div>
+                        <div class="shift-actions">
+                          <button
+                            type="button"
+                            class="mini-btn mini-claim"
+                            onClick={procedure begin
+                              try begin
+                                claim_open_shift(sh['id']);
+                                roster := list_week_roster(weekIso);
+                                forecast := get_week_forecast(weekIso);
+                                toast := 'Open shift claimed and added to your schedule!';
+                              end catch (err) begin
+                                toast := coalesce(err.message, str(err));
+                              end;
+                            end}
+                          >
+                            Claim
+                          </button>
+                          {(isManager) ? (
+                            <button
+                              type="button"
+                              class="mini-btn"
+                              onClick={procedure begin
+                                editId := sh['id'];
+                                editEmpId := sh['employee_id'];
+                                editDeptId := sh['department_id'];
+                                editDate := sh['work_date'];
+                                editStart := sh['start_time'];
+                                editEnd := sh['end_time'];
+                                editBreak := sh['break_mins'];
+                                editType := sh['shift_type'];
+                                editStatus := sh['status'];
+                                editNotes := sh['notes'];
+                                modalError := '';
+                                modalZ := z_index_next('modal');
+                                modalOpen := true;
+                                conflictInfo := preview_shift_conflicts(sh['employee_id'], sh['work_date'], sh['start_time'], sh['end_time'], sh['break_mins'], sh['id']);
+                              end}
+                            >
+                              Assign
+                            </button>
+                          ) : (null)}
+                        </div>
+                      </div>
+                    )}
+                    {(isManager) ? (
+                      <button
+                        type="button"
+                        class="cell-add"
+                        onClick={procedure begin
+                          editId := 0;
+                          editEmpId := 0;
+                          editDeptId := defaultDeptId;
+                          editDate := d['date'];
+                          editStart := '08:00';
+                          editEnd := '16:30';
+                          editBreak := 30;
+                          editType := 'morning';
+                          editStatus := 'open';
+                          editNotes := '';
+                          modalError := '';
+                          modalZ := z_index_next('modal');
+                          modalOpen := true;
+                          conflictInfo := preview_shift_conflicts(0, d['date'], '08:00', '16:30', 30, 0);
+                        end}
+                      >
+                        + Open
+                      </button>
+                    ) : (null)}
+                  </td>
+                )}
+              </tr>
+
+              {map(filter(roster['employees'], emp => ((deptFilter = 'ALL') or (emp['dept_code'] = deptFilter)) and ((trimStr(search) = '') or containsText(emp['search_blob'], trimStr(search)))), emp =>
+                <tr key={emp['id']}>
+                  <td class="emp-cell">
+                    <div class="emp-top">
+                      <span class="dot" style={'background:' + str(emp['dept_color'])}></span>
+                      <strong>{emp['name']}</strong>
+                      {(emp['overtime_hours'] > 0) ? (
+                        <span class="pill pill-danger">OT +{emp['overtime_hours']}h</span>
+                      ) : (null)}
+                    </div>
+                    <div class="muted small">{emp['dept_code']} · {emp['title']}</div>
+                    <div class="util-row">
+                      <div class="util-bar">
+                        <div
+                          class={classes(['util-fill', if emp['overtime_hours'] > 0 then 'over' else ''])}
+                          style={'width:' + str(emp['util_bar_pct']) + '%'}
+                        ></div>
+                      </div>
+                      <span class="small muted">{emp['week_hours']}/{emp['max_hours_week']}h</span>
+                    </div>
+                  </td>
+
+                  {map(roster['days'], d =>
+                    <td key={d['date']} class={classes(['shift-cell', if d['isToday'] then 'today' else '', if d['isWeekend'] then 'weekend' else ''])}>
+                      {(hasKey(emp['off'], str(d['date']))) ? (
+                        <div class="off-pill">⊘ {get(emp['off'], str(d['date']), 'PTO')} Approved</div>
+                      ) : (null)}
+
+                      {map(get(emp['shifts'], str(d['date']), null), sh =>
+                        <button
+                          key={sh['id']}
+                          type="button"
+                          class={classes(['shift-pill', 'shift-' + str(sh['shift_type']), if sh['status'] = 'draft' then 'shift-draft' else ''])}
+                          style={'border-left-color:' + str(sh['dept_color'])}
+                          onClick={procedure begin
+                            if isManager then begin
+                              editId := sh['id'];
+                              editEmpId := sh['employee_id'];
+                              editDeptId := sh['department_id'];
+                              editDate := sh['work_date'];
+                              editStart := sh['start_time'];
+                              editEnd := sh['end_time'];
+                              editBreak := sh['break_mins'];
+                              editType := sh['shift_type'];
+                              editStatus := sh['status'];
+                              editNotes := sh['notes'];
+                              modalError := '';
+                              modalZ := z_index_next('modal');
+                              modalOpen := true;
+                              conflictInfo := preview_shift_conflicts(sh['employee_id'], sh['work_date'], sh['start_time'], sh['end_time'], sh['break_mins'], sh['id']);
+                            end;
+                          end}
+                        >
+                          <div class="shift-top">
+                            <span class="shift-time">{sh['start_time']}–{sh['end_time']}</span>
+                            <span class="shift-dept">{if sh['status'] = 'draft' then 'DRAFT' else sh['dept_code']}</span>
+                          </div>
+                          <div class="shift-meta">
+                            {sh['hours']}h · {sh['shift_type_label']}{(str(sh['notes']) <> '') ? (' · ' + str(sh['notes'])) : ('')}
+                          </div>
+                        </button>
+                      )}
+
+                      {(isManager and (not hasKey(emp['off'], str(d['date'])))) ? (
+                        <button
+                          type="button"
+                          class="cell-add"
+                          onClick={procedure begin
+                            editId := 0;
+                            editEmpId := emp['id'];
+                            editDeptId := emp['department_id'];
+                            editDate := d['date'];
+                            editStart := '08:00';
+                            editEnd := '16:30';
+                            editBreak := 30;
+                            editType := 'morning';
+                            editStatus := 'draft';
+                            editNotes := '';
+                            modalError := '';
+                            modalZ := z_index_next('modal');
+                            modalOpen := true;
+                            conflictInfo := preview_shift_conflicts(emp['id'], d['date'], '08:00', '16:30', 30, 0);
+                          end}
+                        >
+                          +
+                        </button>
+                      ) : (null)}
+                    </td>
+                  )}
+                </tr>
+              )}
+            </tbody>
+            <tfoot>
+              <tr class="coverage-row">
+                <td class="emp-cell">
+                  <strong>Daily Staffing Coverage</strong>
+                  <div class="muted small">Assigned vs Min Target</div>
+                </td>
+                {map(roster['coverage'], cov =>
+                  <td key={cov['date']} class="cov-cell">
+                    <span class={classes(['pill', if cov['shortfall'] > 0 then 'pill-warn' else 'pill-ok'])}>
+                      {cov['assigned']} / {cov['target']}
+                    </span>
+                    {(cov['open'] > 0) ? (<div class="small muted">{cov['open']} open</div>) : (null)}
+                  </td>
+                )}
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      ) : (
+        <section class="panel">
+          <h2>Daily Coverage Heatmap ({roster['weekLabel']})</h2>
+          <div class="cov-grid">
+            {map(roster['coverage'], cov =>
+              <div key={cov['date']} class="cov-card">
+                <div class="cov-date">{cov['date']}</div>
+                <div class="cov-num">{cov['assigned']} <span>/ {cov['target']} target</span></div>
+                <div class="progress-track">
+                  <div
+                    class={classes(['progress-fill', if cov['shortfall'] > 0 then 'fill-warn' else ''])}
+                    style={'width:' + str(cov['bar_pct']) + '%'}
+                  ></div>
+                </div>
+                <div class="small muted">
+                  {if cov['shortfall'] > 0 then 'Short by ' + str(cov['shortfall']) + ' staff (' + str(cov['open']) + ' open shift(s))' else 'Fully staffed ✓'}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {(modalOpen) ? (
+        <div
+          class="modal-backdrop"
+          style={'z-index:' + str(modalZ)}
+          onClick={procedure begin
+            z_index_release('modal');
+            modalOpen := false;
+            modalError := '';
+          end}
+          onKeyDown={procedure(e) begin
+            if e.key = 'Escape' then begin
+              z_index_release('modal');
+              modalOpen := false;
+              modalError := '';
+            end;
+          end}
+        >
+          <div class="modal-card" role="dialog" aria-modal="true" onClick={procedure(e) begin e.stopPropagation(); end}>
+            <div class="modal-head">
+              <h2>{if editId > 0 then 'Edit Shift #' + str(editId) else 'Schedule New Shift'}</h2>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                onClick={procedure begin
+                  z_index_release('modal');
+                  modalOpen := false;
+                  modalError := '';
+                end}
+              >
+                ×
+              </button>
+            </div>
+
+            <form
+              class="stack"
+              onSubmit={procedure(e) begin
+                e.preventDefault();
+                modalSaving := true;
+                modalError := '';
+                try begin
+                  let res := save_shift(editId, editEmpId, editDeptId, editDate, editStart, editEnd, editBreak, editType, editStatus, editNotes);
+                  roster := list_week_roster(weekIso);
+                  forecast := get_week_forecast(weekIso);
+                  let warnTxt := '';
+                  if count(res['warnings']) > 0 then begin
+                    warnTxt := ' (with compliance warning)';
+                  end;
+                  let baseTxt := 'Shift scheduled';
+                  if editId > 0 then begin
+                    baseTxt := 'Shift updated';
+                  end;
+                  toast := baseTxt + warnTxt;
+                  z_index_release('modal');
+                  modalOpen := false;
+                end catch (err) begin
+                  modalError := coalesce(err.message, str(err));
+                end;
+                modalSaving := false;
+              end}
+            >
+              <div class="form-grid">
+                <label class="field">
+                  <span>Assigned Employee</span>
+                  <select
+                    value={editEmpId}
+                    onChange={procedure(e) begin
+                      let nextEmp := strtoint(e.target.value);
+                      editEmpId := nextEmp;
+                      conflictInfo := preview_shift_conflicts(nextEmp, editDate, editStart, editEnd, editBreak, editId);
+                    end}
+                  >
+                    <option value="0">— Open / Unassigned Shift —</option>
+                    {map(roster['employees'], e =>
+                      <option key={e['id']} value={e['id']}>
+                        {e['name']} ({e['dept_code']} · {e['week_hours']}/{e['max_hours_week']}h)
+                      </option>
+                    )}
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Department</span>
+                  <select
+                    value={editDeptId}
+                    onChange={procedure(e) begin editDeptId := strtoint(e.target.value); end}
+                  >
+                    {map(roster['departments'], d =>
+                      <option key={d['id']} value={d['id']}>{d['code']} — {d['name']}</option>
+                    )}
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Work Date</span>
+                  <select
+                    value={editDate}
+                    onChange={procedure(e) begin
+                      let nextDt := e.target.value;
+                      editDate := nextDt;
+                      conflictInfo := preview_shift_conflicts(editEmpId, nextDt, editStart, editEnd, editBreak, editId);
+                    end}
+                  >
+                    {map(roster['days'], d =>
+                      <option key={d['date']} value={d['date']}>{d['label']} ({d['date']})</option>
+                    )}
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Shift Type</span>
+                  <select
+                    value={editType}
+                    onChange={procedure(e) begin editType := e.target.value; end}
+                  >
+                    <option value="morning">Morning</option>
+                    <option value="afternoon">Afternoon</option>
+                    <option value="night">Night (wraps midnight)</option>
+                    <option value="on_call">On-Call</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Start Time</span>
+                  <input
+                    type="time"
+                    value={editStart}
+                    onInput={procedure(e) begin
+                      let nextSt := e.target.value;
+                      editStart := nextSt;
+                      conflictInfo := preview_shift_conflicts(editEmpId, editDate, nextSt, editEnd, editBreak, editId);
+                    end}
+                    required
+                  />
+                </label>
+
+                <label class="field">
+                  <span>End Time</span>
+                  <input
+                    type="time"
+                    value={editEnd}
+                    onInput={procedure(e) begin
+                      let nextEn := e.target.value;
+                      editEnd := nextEn;
+                      conflictInfo := preview_shift_conflicts(editEmpId, editDate, editStart, nextEn, editBreak, editId);
+                    end}
+                    required
+                  />
+                </label>
+
+                <label class="field">
+                  <span>Unpaid Break (mins)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="180"
+                    value={editBreak}
+                    onInput={procedure(e) begin
+                      let nextBrk := strtoint(e.target.value);
+                      editBreak := nextBrk;
+                      conflictInfo := preview_shift_conflicts(editEmpId, editDate, editStart, editEnd, nextBrk, editId);
+                    end}
+                  />
+                </label>
+
+                <label class="field">
+                  <span>Status</span>
+                  <select
+                    value={editStatus}
+                    onChange={procedure(e) begin editStatus := e.target.value; end}
+                  >
+                    <option value="draft">Draft</option>
+                    <option value="published">Published</option>
+                    <option value="open">Open</option>
+                  </select>
+                </label>
+              </div>
+
+              <label class="field">
+                <span>Shift Notes</span>
+                <input
+                  type="text"
+                  value={editNotes}
+                  onInput={procedure(e) begin editNotes := e.target.value; end}
+                  placeholder="e.g. Trauma coverage, Lead handover..."
+                />
+              </label>
+
+              <div class="compliance-box">
+                <div class="small muted">
+                  Paid duration: <strong>{coalesce(conflictInfo['hours'], 0)}h</strong>
+                </div>
+                {(count(conflictInfo['hard']) > 0) ? (
+                  <div class="alert alert-danger">
+                    <strong>Hard Conflict (blocked):</strong> {join(conflictInfo['hard'], ' ')}
+                  </div>
+                ) : (null)}
+                {(count(conflictInfo['warnings']) > 0) ? (
+                  <div class="alert alert-warn">
+                    <strong>Compliance Warning:</strong> {join(conflictInfo['warnings'], ' ')}
+                  </div>
+                ) : (null)}
+              </div>
+
+              {(str(modalError) <> '') ? (<div class="alert alert-danger">{modalError}</div>) : (null)}
+
+              <div class="modal-foot">
+                {(editId > 0) ? (
+                  <button
+                    type="button"
+                    class="btn btn-danger"
+                    disabled={modalSaving}
+                    onClick={procedure begin
+                      if editId > 0 then begin
+                        modalSaving := true;
+                        try begin
+                          delete_shift(editId);
+                          roster := list_week_roster(weekIso);
+                          forecast := get_week_forecast(weekIso);
+                          toast := 'Shift deleted.';
+                          z_index_release('modal');
+                          modalOpen := false;
+                        end catch (err) begin
+                          modalError := coalesce(err.message, str(err));
+                        end;
+                        modalSaving := false;
+                      end;
+                    end}
+                  >
+                    Delete Shift
+                  </button>
+                ) : (<span></span>)}
+                <div class="row-gap">
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    onClick={procedure begin
+                      z_index_release('modal');
+                      modalOpen := false;
+                      modalError := '';
+                    end}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    class="btn btn-primary"
+                    disabled={modalSaving or (count(conflictInfo['hard']) > 0)}
+                  >
+                    {if modalSaving then 'Saving...' else if editId > 0 then 'Save Changes' else 'Create Shift'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : (null)}
+    </div>
+  );
+end;

@@ -1,0 +1,219 @@
+// @Unit('kanban_api')
+uses boot, kanban_actions;
+
+// @Route('GET', '/api/health')
+function ApiHealth(const Req: TLynRequest): TLynResponse;
+var
+  PendingCnt: Int64;
+begin
+  PendingCnt := 0;
+  try
+    PendingCnt := DbScalar('SELECT COUNT(*) FROM _lyn_jobs WHERE status = ''pending''').AsInt(0);
+  except
+    PendingCnt := 0;
+  end;
+  Result := LynResJson(LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('app'), LynStr('SprintFlow'),
+    LynStr('runtime'), LynStr('Lyn Pascal (FPC)'),
+    LynStr('projects'), DbScalar('SELECT COUNT(*) FROM projects'),
+    LynStr('tasks'), DbScalar('SELECT COUNT(*) FROM tasks'),
+    LynStr('users'), DbScalar('SELECT COUNT(*) FROM users'),
+    LynStr('queuePending'), LynInt(PendingCnt)
+  ]), 200);
+end;
+
+// @Route('GET', '/api/board')
+// @Auth
+function ApiBoard(const Req: TLynRequest): TLynResponse;
+var
+  ProjCode: AnsiString;
+begin
+  ProjCode := Req.Query.GetStr('project', 'SFL');
+  Result := LynResJson(loadKanbanBoard(ProjCode), 200);
+end;
+
+// @Route('GET', '/api/tasks')
+// @Auth
+function ApiTasks(const Req: TLynRequest): TLynResponse;
+var
+  ProjCode, PrioFilter: AnsiString;
+  Board, Tasks, Filtered, T: TLynVal;
+  I: SizeInt;
+begin
+  ProjCode := Req.Query.GetStr('project', 'SFL');
+  PrioFilter := LowerCase(Trim(Req.Query.GetStr('priority', '')));
+  Board := loadKanbanBoard(ProjCode);
+  Tasks := Board['tasks'];
+  if (PrioFilter = '') or (PrioFilter = 'all') then
+    Filtered := Tasks
+  else
+  begin
+    Filtered := LynArr;
+    for I := 0 to Tasks.Len - 1 do
+    begin
+      T := Tasks.At[I];
+      if LowerCase(T.GetStr('priority', '')) = PrioFilter then
+        Filtered.Push(T);
+    end;
+  end;
+  Result := LynResJson(LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('project'), Board['project'].GetStr('code', 'SFL'),
+    LynStr('count'), LynInt(Filtered.Len),
+    LynStr('tasks'), Filtered
+  ]), 200);
+end;
+
+// @Route('GET', '/api/projects/metrics')
+// @Auth
+function ApiProjectMetrics(const Req: TLynRequest): TLynResponse;
+var
+  ProjCode: AnsiString;
+begin
+  ProjCode := Req.Query.GetStr('project', 'SFL');
+  Result := LynResJson(ComputeProjectMetrics(ProjCode), 200);
+end;
+
+// @Route('GET', '/api/export.csv')
+// @Permission('insights.export_csv')
+function ApiExportCsv(const Req: TLynRequest): TLynResponse;
+var
+  ProjCode, OutCode, CsvText: AnsiString;
+  ProjRow: TLynVal;
+  Pid, RowCnt: Int64;
+begin
+  ProjCode := UpperCase(Trim(Req.Query.GetStr('project', 'SFL')));
+  ProjRow := DbOne('SELECT id FROM projects WHERE code = ?', [LynStr(ProjCode)]);
+  if ProjRow.IsNull then
+    ProjRow := DbOne('SELECT id FROM projects ORDER BY id ASC LIMIT 1');
+  if ProjRow.IsNull then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('No project found')]), 404));
+  Pid := ProjRow.GetInt('id', 1);
+  CsvText := KanbanBuildProjectCsv(Pid, OutCode, RowCnt);
+  Result := LynResMake(200, 'text/csv; charset=utf-8', CsvText);
+  LynResSetHeader(Result, 'Content-Disposition', 'attachment; filename="sprintflow_' + LowerCase(OutCode) + '_export.csv"');
+  LynResSetHeader(Result, 'Cache-Control', 'no-store');
+end;
+
+// @Route('POST', '/api/tasks/:taskId/attachments')
+// @Permission('tasks.edit')
+function ApiUploadTaskAttachment(const Req: TLynRequest): TLynResponse;
+var
+  User, Task: TLynVal;
+  TaskId, AttId: Int64;
+  F: TLynUploadedFile;
+  Ext, SafeName, StoredPath: AnsiString;
+  I: SizeInt;
+begin
+  User := CurrentUser;
+  if User.IsNull then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('Sign in to upload attachments.')]), 401));
+
+  TaskId := Req.Params.GetInt('taskId', 0);
+  Task := DbOne('SELECT * FROM tasks WHERE id = ?', [LynInt(TaskId)]);
+  if Task.IsNull then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('Task not found.')]), 404));
+
+  if Length(Req.Files) = 0 then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('No file uploaded in field "file".')]), 422));
+
+  F := Req.Files[0];
+  if F.Size <= 0 then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('Uploaded file is empty.')]), 422));
+  if F.Size > 5242880 then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('File exceeds 5 MB limit.')]), 422));
+
+  Ext := LowerCase(ExtractFileExt(F.FileName));
+  if (Ext <> '.png') and (Ext <> '.jpg') and (Ext <> '.jpeg') and (Ext <> '.gif') and (Ext <> '.webp') and
+     (Ext <> '.pdf') and (Ext <> '.txt') and (Ext <> '.md') and (Ext <> '.csv') and (Ext <> '.json') and (Ext <> '.zip') then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('Unsupported file extension: ' + Ext)]), 422));
+
+  SafeName := '';
+  for I := 1 to Length(F.FileName) do
+    if F.FileName[I] in ['a'..'z', 'A'..'Z', '0'..'9', '.', '_', '-'] then
+      SafeName := SafeName + F.FileName[I]
+    else
+      SafeName := SafeName + '_';
+  if SafeName = '' then SafeName := 'attachment' + Ext;
+
+  StoredPath := 'tasks/' + IntToStr(TaskId) + '/' + LynRandomHex(4) + '_' + SafeName;
+  LynStoragePut(StoredPath, F.Content);
+
+  AttId := DbInsert(
+    'INSERT INTO task_attachments (task_id, user_id, file_name, storage_path, mime_type, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [LynInt(TaskId), LynInt(User.GetInt('id', 1)), LynStr(F.FileName), LynStr(StoredPath), LynStr(F.MimeType), LynInt(F.Size), LynInt(KanbanNowUnix)]
+  );
+
+  KanbanLogActivity(Task.GetInt('project_id', 1), TaskId, User.GetStr('name', 'Member'), 'uploaded_file', 'Attached ' + F.FileName + ' to ' + Task.GetStr('code', ''));
+
+  Result := LynResJson(LynObj([
+    LynStr('id'), LynInt(AttId),
+    LynStr('task_id'), LynInt(TaskId),
+    LynStr('file_name'), LynStr(F.FileName),
+    LynStr('mime_type'), LynStr(F.MimeType),
+    LynStr('size_bytes'), LynInt(F.Size),
+    LynStr('download_url'), LynStr('/api/attachments/' + IntToStr(AttId) + '/download')
+  ]), 201);
+end;
+
+// @Route('GET', '/api/attachments/:id/download')
+// @Auth
+function ApiDownloadAttachment(const Req: TLynRequest): TLynResponse;
+var
+  AttId: Int64;
+  Att: TLynVal;
+  Bytes: RawByteString;
+  SafeName, OrigName: AnsiString;
+  I: SizeInt;
+begin
+  AttId := Req.Params.GetInt('id', 0);
+  Att := DbOne('SELECT * FROM task_attachments WHERE id = ?', [LynInt(AttId)]);
+  if Att.IsNull then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('Attachment not found.')]), 404));
+
+  if not LynStorageGet(Att.GetStr('storage_path', ''), Bytes) then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('Attachment file missing on disk.')]), 404));
+
+  OrigName := Att.GetStr('file_name', 'download.bin');
+  SafeName := '';
+  for I := 1 to Length(OrigName) do
+    if OrigName[I] in ['a'..'z', 'A'..'Z', '0'..'9', '.', '_', '-'] then
+      SafeName := SafeName + OrigName[I]
+    else
+      SafeName := SafeName + '_';
+  Result := LynResMake(200, 'application/octet-stream', Bytes);
+  Result.IsBinary := True;
+  LynResSetHeader(Result, 'Content-Disposition', 'attachment; filename="' + SafeName + '"');
+  LynResSetHeader(Result, 'Cache-Control', 'no-store');
+end;
+
+// @Route('GET', '/api/exports/:jobId/download')
+function ApiDownloadExport(const Req: TLynRequest): TLynResponse;
+var
+  JobId: Int64;
+  User, Prog, ResObj: TLynVal;
+  UidStr, Own, RelPath, Code: AnsiString;
+  CsvBytes: RawByteString;
+begin
+  JobId := Req.Params.GetInt('jobId', 0);
+  User := CurrentUser;
+  Prog := LynQueueProgress(JobId);
+  if User.IsNull or Prog.IsNull or (Prog.GetStr('status', '') <> 'completed') then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('Export job is not ready yet.')]), 404));
+
+  UidStr := IntToStr(User.GetInt('id', 0));
+  Own := Prog.GetStr('owner_id', '');
+  if (Own <> '') and (Own <> UidStr) and (LowerCase(User.GetStr('role', '')) <> 'admin') then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('Export job is not ready yet.')]), 404));
+
+  ResObj := Prog['result'];
+  RelPath := ResObj.GetStr('storagePath', '');
+  if (RelPath = '') or (not LynStorageGet(RelPath, CsvBytes)) then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('Export file not found.')]), 404));
+
+  Code := LowerCase(ResObj.GetStr('projectCode', 'project'));
+  Result := LynResMake(200, 'text/csv; charset=utf-8', CsvBytes);
+  LynResSetHeader(Result, 'Content-Disposition', 'attachment; filename="sprintflow_' + Code + '_export.csv"');
+  LynResSetHeader(Result, 'Cache-Control', 'no-store');
+end;

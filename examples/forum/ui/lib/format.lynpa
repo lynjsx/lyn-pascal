@@ -1,0 +1,328 @@
+// @Unit('forum_format')
+
+function UnixNow: Int64;
+begin
+  Result := DateTimeToUnix(Now, False);
+end;
+
+function urlencode(const V: TLynVal): AnsiString;
+begin
+  Result := LynUrlEncode(V.AsStr);
+end;
+
+function AgoStr(Ts, NowTs: Int64): AnsiString;
+var
+  D: Int64;
+begin
+  D := NowTs - Ts;
+  if D < 0 then D := 0;
+  if D < 45 then Exit('just now');
+  if D < 3600 then Exit(IntToStr((D + 30) div 60) + 'm ago');
+  if D < 86400 then Exit(IntToStr(D div 3600) + 'h ago');
+  if D < 86400 * 30 then Exit(IntToStr(D div 86400) + 'd ago');
+  if D < 86400 * 365 then Exit(IntToStr(D div (86400 * 30)) + 'mo ago');
+  Result := IntToStr(D div (86400 * 365)) + 'y ago';
+end;
+
+function WhenLabel(Ts: Int64): AnsiString;
+var
+  D: Int64;
+  DT: TDateTime;
+begin
+  D := UnixNow - Ts;
+  if D < 0 then D := 0;
+  if D < 45 then Exit('just now');
+  if D < 3600 then Exit(IntToStr((D + 30) div 60) + 'm ago');
+  if D < 86400 then Exit(IntToStr(D div 3600) + 'h ago');
+  if D < 86400 * 7 then Exit(IntToStr(D div 86400) + 'd ago');
+  DT := UnixToDateTime(Ts, False);
+  if D < 86400 * 300 then
+    Result := FormatDateTime('mmm d', DT)
+  else
+    Result := FormatDateTime('mmm d, yyyy', DT);
+end;
+
+function FormatIsoUtc(Ts: Int64): AnsiString;
+begin
+  Result := FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss"Z"', UnixToDateTime(Ts, False));
+end;
+
+function FormatUtcTitle(Ts: Int64): AnsiString;
+begin
+  Result := FormatDateTime('ddd, mmm d yyyy', UnixToDateTime(Ts, False)) + ' · ' +
+            FormatDateTime('hh:nn', UnixToDateTime(Ts, False)) + ' UTC';
+end;
+
+function FormatUtcShort(Ts: Int64): AnsiString;
+begin
+  Result := FormatDateTime('mmm d, yyyy hh:nn', UnixToDateTime(Ts, False)) + ' UTC';
+end;
+
+function FormatUtcDateOnly(Ts: Int64): AnsiString;
+begin
+  Result := FormatDateTime('mmm d, yyyy', UnixToDateTime(Ts, False));
+end;
+
+function FormatRssDate(Ts: Int64): AnsiString;
+const
+  Days: array[1..7] of AnsiString = ('Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat');
+  Months: array[1..12] of AnsiString = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec');
+var
+  DT: TDateTime;
+  Y, M, D, H, N, S, MS: Word;
+begin
+  DT := UnixToDateTime(Ts, False);
+  DecodeDateTime(DT, Y, M, D, H, N, S, MS);
+  Result := Format('%s, %.2d %s %.4d %.2d:%.2d:%.2d +0000',
+    [Days[DayOfWeek(DT)], D, Months[M], Y, H, N, S]);
+end;
+
+function ShortNum(N: Int64): AnsiString;
+var
+  FS: TFormatSettings;
+  A: Int64;
+  S: AnsiString;
+begin
+  FS := DefaultFormatSettings;
+  FS.DecimalSeparator := '.';
+  A := Abs(N);
+  if A >= 1000000 then
+  begin
+    S := FormatFloat('0.#', N / 1000000.0, FS);
+    Exit(S + 'M');
+  end;
+  if A >= 1000 then
+  begin
+    S := FormatFloat('0.#', N / 1000.0, FS);
+    Exit(S + 'k');
+  end;
+  Result := IntToStr(N);
+end;
+
+function PluralStr(N: Int64; const Singular: AnsiString; const Many: AnsiString = ''): AnsiString;
+var
+  P: AnsiString;
+begin
+  if N = 1 then Exit('1 ' + Singular);
+  if Many <> '' then P := Many else P := Singular + 's';
+  Result := ShortNum(N) + ' ' + P;
+end;
+
+function InitialsStr(const Name: AnsiString): AnsiString;
+var
+  Parts: TStringArray;
+  Clean: AnsiString;
+  FirstC, LastC: AnsiString;
+  I: SizeInt;
+  Words: array of AnsiString;
+  WLen: SizeInt;
+begin
+  Clean := Trim(Name);
+  if Clean = '' then Exit('?');
+  Parts := SplitString(Clean, ' ');
+  Words := nil;
+  for I := 0 to High(Parts) do
+    if Trim(Parts[I]) <> '' then
+    begin
+      WLen := Length(Words);
+      SetLength(Words, WLen + 1);
+      Words[WLen] := Trim(Parts[I]);
+    end;
+  if Length(Words) = 0 then Exit('?');
+  FirstC := UpCase(Words[0][1]);
+  if Length(Words) > 1 then
+    LastC := UpCase(Words[High(Words)][1])
+  else
+    LastC := '';
+  Result := FirstC + LastC;
+end;
+
+function TrustName(Level: Integer): AnsiString;
+begin
+  case Level of
+    0: Result := 'New';
+    1: Result := 'Basic';
+    2: Result := 'Member';
+    3: Result := 'Regular';
+  else
+    Result := 'Leader';
+  end;
+end;
+
+function PercentInt(Part, Total: Int64): Integer;
+begin
+  if Total <= 0 then Exit(0);
+  Result := Round(Part * 100.0 / Total);
+end;
+
+function QsEscape(const S: AnsiString): AnsiString;
+begin
+  Result := LynUrlEncode(S);
+end;
+
+function ForumReactions: TLynVal;
+begin
+  Result := LynArr([
+    LynStr('👍'), LynStr('❤️'), LynStr('😄'), LynStr('🎉'),
+    LynStr('🤔'), LynStr('🚀'), LynStr('👀')
+  ]);
+end;
+
+function IsValidReaction(const Emoji: AnsiString): Boolean;
+var
+  Arr: TLynVal;
+  I: SizeInt;
+begin
+  Arr := ForumReactions;
+  for I := 0 to Arr.Len - 1 do
+    if Arr.At[I].AsStr = Emoji then Exit(True);
+  Result := False;
+end;
+
+function FlagReasons: TLynVal;
+begin
+  Result := LynObj([
+    LynStr('spam'), LynStr('Spam or advertising'),
+    LynStr('rude'), LynStr('Rude, abusive or harassing'),
+    LynStr('off-topic'), LynStr('Off-topic or in the wrong place'),
+    LynStr('duplicate'), LynStr('Duplicate of another thread'),
+    LynStr('other'), LynStr('Something else (explain)')
+  ]);
+end;
+
+function FlagReasonLabel(const Key: AnsiString): AnsiString;
+var
+  M: TLynVal;
+begin
+  M := FlagReasons;
+  if M.Has(Key) then Result := M.GetStr(Key)
+  else Result := Key;
+end;
+
+function BadgeCatalog: TLynVal;
+begin
+  Result := LynObj([
+    LynStr('first-post'), LynObj([LynStr('name'), LynStr('First Post'), LynStr('description'), LynStr('Wrote a first reply or thread'), LynStr('tier'), LynStr('bronze'), LynStr('icon'), LynStr('✍️')]),
+    LynStr('conversationalist'), LynObj([LynStr('name'), LynStr('Conversationalist'), LynStr('description'), LynStr('Wrote 25 posts'), LynStr('tier'), LynStr('silver'), LynStr('icon'), LynStr('💬')]),
+    LynStr('nice-answer'), LynObj([LynStr('name'), LynStr('Nice Answer'), LynStr('description'), LynStr('A post scored 3 or more'), LynStr('tier'), LynStr('bronze'), LynStr('icon'), LynStr('👍')]),
+    LynStr('great-answer'), LynObj([LynStr('name'), LynStr('Great Answer'), LynStr('description'), LynStr('A post scored 10 or more'), LynStr('tier'), LynStr('gold'), LynStr('icon'), LynStr('🏆')]),
+    LynStr('solver'), LynObj([LynStr('name'), LynStr('Solver'), LynStr('description'), LynStr('A reply was accepted as the solution'), LynStr('tier'), LynStr('silver'), LynStr('icon'), LynStr('✅')]),
+    LynStr('popular'), LynObj([LynStr('name'), LynStr('Popular Thread'), LynStr('description'), LynStr('Started a thread with 50 views'), LynStr('tier'), LynStr('bronze'), LynStr('icon'), LynStr('🔥')]),
+    LynStr('pollster'), LynObj([LynStr('name'), LynStr('Pollster'), LynStr('description'), LynStr('Started a thread with a poll'), LynStr('tier'), LynStr('bronze'), LynStr('icon'), LynStr('📊')]),
+    LynStr('appreciated'), LynObj([LynStr('name'), LynStr('Appreciated'), LynStr('description'), LynStr('Received 10 reactions'), LynStr('tier'), LynStr('bronze'), LynStr('icon'), LynStr('❤️')]),
+    LynStr('regular'), LynObj([LynStr('name'), LynStr('Regular'), LynStr('description'), LynStr('Reached trust level 3'), LynStr('tier'), LynStr('gold'), LynStr('icon'), LynStr('⭐')]),
+    LynStr('welcome'), LynObj([LynStr('name'), LynStr('Welcome'), LynStr('description'), LynStr('Joined Agora'), LynStr('tier'), LynStr('bronze'), LynStr('icon'), LynStr('👋')])
+  ]);
+end;
+
+function BadgeInfo(const Key: AnsiString): TLynVal;
+var
+  Cat: TLynVal;
+begin
+  Cat := BadgeCatalog;
+  if Cat.Has(Key) then Exit(Cat[Key]);
+  Result := LynObj([
+    LynStr('name'), LynStr(Key),
+    LynStr('description'), LynStr(''),
+    LynStr('tier'), LynStr('bronze'),
+    LynStr('icon'), LynStr('🏅')
+  ]);
+end;
+
+function NotifText(const NType, ActorName, Detail: AnsiString): AnsiString;
+var
+  Who: AnsiString;
+begin
+  if ActorName <> '' then Who := ActorName else Who := 'Agora';
+  if NType = 'reply' then Exit(Who + ' replied to your thread');
+  if NType = 'reply_post' then Exit(Who + ' replied to your post');
+  if NType = 'quote' then Exit(Who + ' quoted you');
+  if NType = 'mention' then Exit(Who + ' mentioned you');
+  if NType = 'watching' then Exit(Who + ' posted in a thread you watch');
+  if NType = 'reaction' then Exit(Who + ' reacted ' + Detail + ' to your post');
+  if NType = 'accepted' then Exit(Who + ' accepted your answer ✅');
+  if NType = 'badge' then Exit('You earned the badge ' + Detail);
+  Result := Detail;
+end;
+
+function NotifIcon(const NType: AnsiString): AnsiString;
+begin
+  if (NType = 'reply') or (NType = 'reply_post') or (NType = 'watching') then Exit('↩');
+  if NType = 'quote' then Exit('❝');
+  if NType = 'mention' then Exit('@');
+  if NType = 'reaction' then Exit('♥');
+  if NType = 'accepted' then Exit('✓');
+  if NType = 'badge' then Exit('★');
+  if NType = 'trust' then Exit('▲');
+  if NType = 'mod' then Exit('⚑');
+  Result := '•';
+end;
+
+function XmlEscape(const S: AnsiString): AnsiString;
+var
+  I: SizeInt;
+  SB: TStringBuilder;
+begin
+  SB := TStringBuilder.Create(Length(S) + 16);
+  try
+    for I := 1 to Length(S) do
+      case S[I] of
+        '&': SB.Append('&amp;');
+        '<': SB.Append('&lt;');
+        '>': SB.Append('&gt;');
+        '"': SB.Append('&quot;');
+        '''': SB.Append('&apos;');
+      else
+        SB.Append(S[I]);
+      end;
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+function SqlMarks(N: SizeInt): AnsiString;
+var
+  I, Cnt: SizeInt;
+begin
+  Cnt := N;
+  if Cnt < 1 then Cnt := 1;
+  Result := '';
+  for I := 1 to Cnt do
+  begin
+    if I > 1 then Result := Result + ', ';
+    Result := Result + '?';
+  end;
+end;
+
+function StripHtmlTags(const Html: AnsiString): AnsiString;
+var
+  I: SizeInt;
+  InTag: Boolean;
+  SB: TStringBuilder;
+begin
+  SB := TStringBuilder.Create(Length(Html));
+  try
+    InTag := False;
+    for I := 1 to Length(Html) do
+    begin
+      if Html[I] = '<' then InTag := True
+      else if Html[I] = '>' then InTag := False
+      else if not InTag then SB.Append(Html[I]);
+    end;
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+function SafeUserHue(const Username: AnsiString): Integer;
+var
+  I: SizeInt;
+  H: Int64;
+begin
+  H := 5381;
+  for I := 1 to Length(Username) do
+    H := (H * 33 + Ord(Username[I])) and $FFFFFFFF; // (an overflow is an error, also here)
+  Result := Integer(H mod 360);
+end;

@@ -1,0 +1,38 @@
+uses coop_store, coop_auth, coop_shell;
+
+// @Page('/pending')
+function Pending(props: TLynVal): TLynNode;
+var
+  m: TLynVal;
+begin
+  m := CoopExplicitSessionMember;
+  if not m.IsNull then
+  begin
+    if m.GetStr('status') = 'active' then
+      LynPageRedirect('/');
+  end
+  else
+  begin
+    LynPageRedirect('/login');
+  end;
+  LynPageTitle('Application Pending — BayaniCoop');
+
+  Result := (
+    <div class="auth-page">
+      <div class="auth-card">
+        <h2>Membership Application Pending Approval</h2>
+        <p class="muted">
+          Welcome, <strong>{m['name']}</strong> ({m['memberCode']}). Your membership application with an initial Share Capital pledge of{' '}
+          <strong>₱{formatMoney(m['pledgedShareCapital'])}</strong> is currently queued for review by Cooperative Staff or the Board of Directors.
+        </p>
+        <div class="alert alert-info" style="margin:16px 0;">
+          Tip: You can sign out and log in as <strong>Marco Reyes</strong> (Staff) or <strong>Elena Santos</strong> (Board Chair) to approve this application in the Approvals Queue!
+        </div>
+        <div class="row-actions">
+          <a class="btn btn-primary" href="/pending">Refresh Status</a>
+          <SignOutButton />
+        </div>
+      </div>
+    </div>
+  );
+end;

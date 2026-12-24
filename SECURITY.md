@@ -1,0 +1,15 @@
+# Security policy
+
+Lyn Pascal 0.1.0 is **incubating: early, not security-reviewed, may change**.
+
+## Reporting a vulnerability
+
+Please report security problems privately, not in a public issue or pull request: **Security** tab of this repository on GitHub > **Report a vulnerability**. Include the version or commit, and a small `.lynpa` app that shows it.
+
+## Supported versions
+
+Fixes go into the `main` branch and the latest release. There are no older versions that get them.
+
+## Scope
+
+The compiler, the server, the browser's part (`runtime/dist`), the `lynpa` command, Lyn Studio and Lyn Admin. What an app has to do itself is in [docs/security.md](docs/security.md).

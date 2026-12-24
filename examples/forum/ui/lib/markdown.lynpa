@@ -1,0 +1,757 @@
+// @Unit('forum_markdown')
+uses regexpr, forum_format;
+
+function ReplaceEmojis(const S: AnsiString): AnsiString;
+const
+  KEYS: array[0..23] of AnsiString = (
+    ':+1:', ':thumbsup:', ':-1:', ':heart:', ':smile:', ':laughing:',
+    ':tada:', ':rocket:', ':eyes:', ':thinking:', ':fire:', ':100:',
+    ':warning:', ':bulb:', ':check:', ':x:', ':wave:', ':pray:',
+    ':bug:', ':sparkles:', ':coffee:', ':shrug:', ':sweat_smile:', ':clap:'
+  );
+  VALS: array[0..23] of AnsiString = (
+    '👍', '👍', '👎', '❤️', '😄', '😆',
+    '🎉', '🚀', '👀', '🤔', '🔥', '💯',
+    '⚠️', '💡', '✅', '❌', '👋', '🙏',
+    '🐛', '✨', '☕', '🤷', '😅', '👏'
+  );
+var
+  I: Integer;
+begin
+  Result := S;
+  if Pos(':', Result) = 0 then Exit;
+  for I := 0 to High(KEYS) do
+    if Pos(KEYS[I], Result) > 0 then
+      Result := StringReplace(Result, KEYS[I], VALS[I], [rfReplaceAll]);
+end;
+
+function SafeMdUrl(const RawUrl: AnsiString): AnsiString;
+var
+  U, Low: AnsiString;
+begin
+  U := Trim(RawUrl);
+  U := StringReplace(U, '&amp;', '&', [rfReplaceAll]);
+  Low := LowerCase(U);
+  if (Pos('http://', Low) = 1) or (Pos('https://', Low) = 1) or (Pos('mailto:', Low) = 1) then
+    Exit(U);
+  if (Length(U) > 0) and (U[1] = '/') and (Pos('//', U) <> 1) then
+    Exit(U);
+  Result := '';
+end;
+
+function ReplaceDelimSpan(const S, OpenTok, CloseTok, OpenTag, CloseTag: AnsiString): AnsiString;
+var
+  I, P1, P2, N: SizeInt;
+  SB: TStringBuilder;
+begin
+  if Pos(OpenTok, S) = 0 then Exit(S);
+  SB := TStringBuilder.Create(Length(S) + 32);
+  try
+    I := 1;
+    N := Length(S);
+    while I <= N do
+    begin
+      P1 := PosEx(OpenTok, S, I);
+      if P1 = 0 then
+      begin
+        SB.Append(Copy(S, I, N - I + 1));
+        Break;
+      end;
+      P2 := PosEx(CloseTok, S, P1 + Length(OpenTok));
+      if (P2 = 0) or (P2 = P1 + Length(OpenTok)) then
+      begin
+        SB.Append(Copy(S, I, P1 - I + Length(OpenTok)));
+        I := P1 + Length(OpenTok);
+        Continue;
+      end;
+      SB.Append(Copy(S, I, P1 - I));
+      SB.Append(OpenTag);
+      SB.Append(Copy(S, P1 + Length(OpenTok), P2 - (P1 + Length(OpenTok))));
+      SB.Append(CloseTag);
+      I := P2 + Length(CloseTok);
+    end;
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+function RenderInlineMd(const RawText: AnsiString): AnsiString;
+var
+  Slots: array of AnsiString;
+  SlotCnt: SizeInt;
+  Text, Tok, LabelText, UrlStr, SafeU, Rest, Handle, Prefix: AnsiString;
+  I, N, P, P2, P3, K: SizeInt;
+  SB: TStringBuilder;
+  IsExternal: Boolean;
+  Re: TRegExpr;
+
+  function PushSlot(const Html: AnsiString): AnsiString;
+  begin
+    SetLength(Slots, SlotCnt + 1);
+    Slots[SlotCnt] := Html;
+    Result := #1 + IntToStr(SlotCnt) + #2;
+    Inc(SlotCnt);
+  end;
+begin
+  Slots := nil;
+  SlotCnt := 0;
+  Text := RawText;
+
+  // 1. Pull out inline `code` spans first
+  if Pos('`', Text) > 0 then
+  begin
+    SB := TStringBuilder.Create(Length(Text));
+    try
+      I := 1;
+      N := Length(Text);
+      while I <= N do
+      begin
+        P := PosEx('`', Text, I);
+        if P = 0 then begin SB.Append(Copy(Text, I, N - I + 1)); Break; end;
+        P2 := PosEx('`', Text, P + 1);
+        if (P2 = 0) or (P2 = P + 1) then
+        begin
+          SB.Append(Copy(Text, I, P - I + 1));
+          I := P + 1;
+          Continue;
+        end;
+        SB.Append(Copy(Text, I, P - I));
+        SB.Append(PushSlot('<code>' + LynEscapeHtml(Copy(Text, P + 1, P2 - P - 1)) + '</code>'));
+        I := P2 + 1;
+      end;
+      Text := SB.ToString;
+    finally
+      SB.Free;
+    end;
+  end;
+
+  // 2. Markdown links [text](url)
+  if (Pos('[', Text) > 0) and (Pos('](', Text) > 0) then
+  begin
+    SB := TStringBuilder.Create(Length(Text));
+    try
+      I := 1;
+      N := Length(Text);
+      while I <= N do
+      begin
+        P := PosEx('[', Text, I);
+        if P = 0 then begin SB.Append(Copy(Text, I, N - I + 1)); Break; end;
+        P2 := PosEx('](', Text, P + 1);
+        if (P2 = 0) or (P2 - P > 202) then
+        begin
+          SB.Append(Copy(Text, I, P - I + 1));
+          I := P + 1;
+          Continue;
+        end;
+        P3 := PosEx(')', Text, P2 + 2);
+        if (P3 = 0) or (P3 - P2 > 502) then
+        begin
+          SB.Append(Copy(Text, I, P - I + 1));
+          I := P + 1;
+          Continue;
+        end;
+        LabelText := Copy(Text, P + 1, P2 - P - 1);
+        UrlStr := Copy(Text, P2 + 2, P3 - P2 - 2);
+        SafeU := SafeMdUrl(UrlStr);
+        if SafeU = '' then
+        begin
+          SB.Append(Copy(Text, I, P3 - I + 1));
+          I := P3 + 1;
+          Continue;
+        end;
+        IsExternal := (Length(SafeU) = 0) or (SafeU[1] <> '/');
+        SB.Append(Copy(Text, I, P - I));
+        if IsExternal then
+          SB.Append(PushSlot('<a href="' + LynEscapeHtml(SafeU) + '" rel="nofollow ugc noopener" target="_blank">' + RenderInlineMd(LabelText) + '</a>'))
+        else
+          SB.Append(PushSlot('<a href="' + LynEscapeHtml(SafeU) + '">' + RenderInlineMd(LabelText) + '</a>'));
+        I := P3 + 1;
+      end;
+      Text := SB.ToString;
+    finally
+      SB.Free;
+    end;
+  end;
+
+  // 3. Bare http(s) URLs
+  if (Pos('http://', LowerCase(Text)) > 0) or (Pos('https://', LowerCase(Text)) > 0) then
+  begin
+    Re := TRegExpr.Create('(https?://[^\s<>"'#1#2']+[^\s<>"'#1#2'.,;:!?)\]])');
+    try
+      Re.ModifierI := True;
+      SB := TStringBuilder.Create(Length(Text));
+      try
+        I := 1;
+        if Re.Exec(Text) then
+        begin
+          repeat
+            SB.Append(Copy(Text, I, Re.MatchPos[0] - I));
+            UrlStr := Re.Match[0];
+            if Length(UrlStr) > 60 then LabelText := Copy(UrlStr, 1, 57) + '…' else LabelText := UrlStr;
+            SB.Append(PushSlot('<a href="' + LynEscapeHtml(UrlStr) + '" rel="nofollow ugc noopener" target="_blank">' + LynEscapeHtml(LabelText) + '</a>'));
+            I := Re.MatchPos[0] + Re.MatchLen[0];
+          until not Re.ExecNext;
+        end;
+        SB.Append(Copy(Text, I, Length(Text) - I + 1));
+        Text := SB.ToString;
+      finally
+        SB.Free;
+      end;
+    finally
+      Re.Free;
+    end;
+  end;
+
+  // 4. Escape HTML before inline formatting
+  Text := LynEscapeHtml(Text);
+
+  // 5. **bold**, ~~strike~~, ||spoiler||, *italic*
+  Text := ReplaceDelimSpan(Text, '**', '**', '<strong>', '</strong>');
+  Text := ReplaceDelimSpan(Text, '~~', '~~', '<del>', '</del>');
+  Text := ReplaceDelimSpan(Text, '||', '||', '<span class="spoiler" tabindex="0" title="Spoiler: click to reveal">', '</span>');
+
+  // *italic* (avoid spaces right inside)
+  if Pos('*', Text) > 0 then
+  begin
+    Re := TRegExpr.Create('\*([^\s*][^*]*?[^\s*]|[^\s*])\*');
+    try
+      Text := Re.Replace(Text, '<em>$1</em>', True);
+    finally
+      Re.Free;
+    end;
+  end;
+
+  // @mentions
+  if Pos('@', Text) > 0 then
+  begin
+    Re := TRegExpr.Create('(^|[^A-Za-z0-9_@/])@([A-Za-z0-9_]{2,30})');
+    try
+      SB := TStringBuilder.Create(Length(Text) + 32);
+      try
+        I := 1;
+        if Re.Exec(Text) then
+        begin
+          repeat
+            SB.Append(Copy(Text, I, Re.MatchPos[0] - I));
+            Prefix := Re.Match[1];
+            Handle := Re.Match[2];
+            SB.Append(Prefix);
+            SB.Append('<a class="mention" href="/u/' + LowerCase(Handle) + '">@' + Handle + '</a>');
+            I := Re.MatchPos[0] + Re.MatchLen[0];
+          until not Re.ExecNext;
+        end;
+        SB.Append(Copy(Text, I, Length(Text) - I + 1));
+        Text := SB.ToString;
+      finally
+        SB.Free;
+      end;
+    finally
+      Re.Free;
+    end;
+  end;
+
+  // Emoji shortcodes
+  Text := ReplaceEmojis(Text);
+
+  // Restore saved code & link slots
+  if SlotCnt > 0 then
+  begin
+    SB := TStringBuilder.Create(Length(Text) + 64);
+    try
+      I := 1;
+      N := Length(Text);
+      while I <= N do
+      begin
+        P := PosEx(#1, Text, I);
+        if P = 0 then begin SB.Append(Copy(Text, I, N - I + 1)); Break; end;
+        P2 := PosEx(#2, Text, P + 1);
+        if P2 = 0 then begin SB.Append(Copy(Text, I, N - I + 1)); Break; end;
+        SB.Append(Copy(Text, I, P - I));
+        Tok := Copy(Text, P + 1, P2 - P - 1);
+        K := StrToIntDef(Tok, -1);
+        if (K >= 0) and (K < SlotCnt) then SB.Append(Slots[K]);
+        I := P2 + 1;
+      end;
+      Text := SB.ToString;
+    finally
+      SB.Free;
+    end;
+  end;
+
+  Result := Text;
+end;
+
+function SplitTableCells(const Line: AnsiString): TStringArray;
+var
+  S: AnsiString;
+  Parts: TStringArray;
+  I: SizeInt;
+begin
+  S := Trim(Line);
+  if (Length(S) > 0) and (S[1] = '|') then Delete(S, 1, 1);
+  if (Length(S) > 0) and (S[Length(S)] = '|') then SetLength(S, Length(S) - 1);
+  Parts := SplitString(S, '|');
+  SetLength(Result, Length(Parts));
+  for I := 0 to High(Parts) do
+    Result[I] := Trim(Parts[I]);
+end;
+
+function IsTableSepLine(const Line: AnsiString): Boolean;
+var
+  S: AnsiString;
+  Cells: TStringArray;
+  I: SizeInt;
+  C: AnsiString;
+  J: SizeInt;
+  DashCnt: Integer;
+begin
+  S := Trim(Line);
+  if (S = '') or (Pos('-', S) = 0) then Exit(False);
+  Cells := SplitTableCells(S);
+  if Length(Cells) = 0 then Exit(False);
+  for I := 0 to High(Cells) do
+  begin
+    C := Trim(Cells[I]);
+    if C = '' then Exit(False);
+    DashCnt := 0;
+    for J := 1 to Length(C) do
+    begin
+      if C[J] = '-' then Inc(DashCnt)
+      else if (C[J] = ':') and ((J = 1) or (J = Length(C))) then Continue
+      else Exit(False);
+    end;
+    if DashCnt < 3 then Exit(False);
+  end;
+  Result := True;
+end;
+
+function IsListMarker(const TrimLine: AnsiString; out Ordered: Boolean; out StartNum: Integer; out RestText: AnsiString): Boolean;
+var
+  I, Code: Integer;
+begin
+  Result := False;
+  Ordered := False;
+  StartNum := 1;
+  RestText := '';
+  if Length(TrimLine) >= 2 then
+  begin
+    if (TrimLine[1] in ['-', '*', '+']) and (TrimLine[2] = ' ') then
+    begin
+      RestText := Trim(Copy(TrimLine, 3, Length(TrimLine)));
+      Exit(True);
+    end;
+    I := 1;
+    while (I <= Length(TrimLine)) and (TrimLine[I] in ['0'..'9']) do Inc(I);
+    if (I > 1) and (I + 1 <= Length(TrimLine)) and (TrimLine[I] in ['.', ')']) and (TrimLine[I + 1] = ' ') then
+    begin
+      Ordered := True;
+      Val(Copy(TrimLine, 1, I - 1), StartNum, Code);
+      if Code <> 0 then StartNum := 1;
+      RestText := Trim(Copy(TrimLine, I + 2, Length(TrimLine)));
+      Exit(True);
+    end;
+  end;
+end;
+
+function RenderBlocksMd(const Lines: TStringArray; Depth: Integer): AnsiString;
+var
+  OutList, Para, CodeLines, InnerLines: TStringList;
+  I, J, N, Level, HLevel, StartNum, PostId: Integer;
+  Line, T, Lang, LangAttr, Who, Cite, Tag, StartAttr, ItemText, Checkbox, AlignStr, HtmlTbl: AnsiString;
+  Ordered, IsOrd2: Boolean;
+  HeadCells, SepCells, BodyCells: TStringArray;
+  Aligns: TStringArray;
+  ReQuote: TRegExpr;
+  Rest2: AnsiString;
+  DumStart: Integer;
+
+  procedure FlushPara;
+  var
+    K: Integer;
+    P: AnsiString;
+  begin
+    if Para.Count = 0 then Exit;
+    P := '<p>';
+    for K := 0 to Para.Count - 1 do
+    begin
+      if K > 0 then P := P + '<br>';
+      P := P + RenderInlineMd(Para[K]);
+    end;
+    P := P + '</p>';
+    OutList.Add(P);
+    Para.Clear;
+  end;
+
+  function ListToArray(SL: TStringList): TStringArray;
+  var
+    K: Integer;
+  begin
+    SetLength(Result, SL.Count);
+    for K := 0 to SL.Count - 1 do Result[K] := SL[K];
+  end;
+begin
+  OutList := TStringList.Create;
+  Para := TStringList.Create;
+  CodeLines := TStringList.Create;
+  InnerLines := TStringList.Create;
+  ReQuote := TRegExpr.Create('^\[quote(?:=([A-Za-z0-9_]{1,30})(?:#(\d+))?)?\]$');
+  ReQuote.ModifierI := True;
+  try
+    N := Length(Lines);
+    I := 0;
+    while I < N do
+    begin
+      Line := Lines[I];
+      T := Trim(Line);
+
+      // Fenced code ```lang
+      if Pos('```', T) = 1 then
+      begin
+        FlushPara;
+        Lang := Trim(Copy(T, 4, Length(T)));
+        CodeLines.Clear;
+        Inc(I);
+        while (I < N) and (Trim(Lines[I]) <> '```') do
+        begin
+          CodeLines.Add(Lines[I]);
+          Inc(I);
+        end;
+        if Lang <> '' then
+          LangAttr := ' class="lang-' + LynEscapeHtml(Lang) + '" data-lang="' + LynEscapeHtml(Lang) + '"'
+        else
+          LangAttr := '';
+        OutList.Add('<pre><code' + LangAttr + '>' + LynEscapeHtml(TrimRight(CodeLines.Text)) + '</code></pre>');
+        Inc(I);
+        Continue;
+      end;
+
+      // [quote=user#123] ... [/quote]
+      if (Depth < 4) and ReQuote.Exec(T) then
+      begin
+        FlushPara;
+        Who := ReQuote.Match[1];
+        PostId := StrToIntDef(ReQuote.Match[2], 0);
+        InnerLines.Clear;
+        Level := 1;
+        Inc(I);
+        while I < N do
+        begin
+          if ReQuote.Exec(Trim(Lines[I])) then
+            Inc(Level)
+          else if LowerCase(Trim(Lines[I])) = '[/quote]' then
+          begin
+            Dec(Level);
+            if Level = 0 then Break;
+          end;
+          InnerLines.Add(Lines[I]);
+          Inc(I);
+        end;
+        Cite := '';
+        if Who <> '' then
+        begin
+          Cite := '<cite class="quote-cite"><a href="/u/' + LynEscapeHtml(LowerCase(Who)) + '">@' + LynEscapeHtml(Who) + '</a>';
+          if PostId > 0 then
+            Cite := Cite + ' <a class="quote-jump" href="/p/' + IntToStr(PostId) + '" title="Jump to the quoted post">said ↑</a>'
+          else
+            Cite := Cite + ' said';
+          Cite := Cite + '</cite>';
+        end;
+        if PostId > 0 then
+          OutList.Add('<blockquote class="post-quote" data-post="' + IntToStr(PostId) + '">' + Cite + RenderBlocksMd(ListToArray(InnerLines), Depth + 1) + '</blockquote>')
+        else
+          OutList.Add('<blockquote class="post-quote">' + Cite + RenderBlocksMd(ListToArray(InnerLines), Depth + 1) + '</blockquote>');
+        Inc(I);
+        Continue;
+      end;
+
+      // Blank line
+      if T = '' then
+      begin
+        FlushPara;
+        Inc(I);
+        Continue;
+      end;
+
+      // Headings (# to ### become h3..h5)
+      if (Length(T) > 2) and (T[1] = '#') then
+      begin
+        HLevel := 0;
+        while (HLevel < 3) and (HLevel < Length(T)) and (T[HLevel + 1] = '#') do Inc(HLevel);
+        if (HLevel >= 1) and (HLevel <= 3) and (HLevel + 1 <= Length(T)) and (T[HLevel + 1] = ' ') then
+        begin
+          FlushPara;
+          OutList.Add('<h' + IntToStr(HLevel + 2) + '>' + RenderInlineMd(Trim(Copy(T, HLevel + 2, Length(T)))) + '</h' + IntToStr(HLevel + 2) + '>');
+          Inc(I);
+          Continue;
+        end;
+      end;
+
+      // Horizontal rule
+      if (T = '---') or (T = '***') or (T = '----') or (T = '****') then
+      begin
+        FlushPara;
+        OutList.Add('<hr>');
+        Inc(I);
+        Continue;
+      end;
+
+      // Blockquote >
+      if (Length(T) > 0) and (T[1] = '>') then
+      begin
+        FlushPara;
+        InnerLines.Clear;
+        while (I < N) and (Length(Trim(Lines[I])) > 0) and (Trim(Lines[I])[1] = '>') do
+        begin
+          ItemText := Trim(Lines[I]);
+          Delete(ItemText, 1, 1);
+          if (Length(ItemText) > 0) and (ItemText[1] = ' ') then Delete(ItemText, 1, 1);
+          InnerLines.Add(ItemText);
+          Inc(I);
+        end;
+        if Depth < 4 then
+          OutList.Add('<blockquote>' + RenderBlocksMd(ListToArray(InnerLines), Depth + 1) + '</blockquote>')
+        else
+          OutList.Add('<blockquote>' + LynEscapeHtml(Trim(InnerLines.Text)) + '</blockquote>');
+        Continue;
+      end;
+
+      // Lists (- / * / + / 1.)
+      if IsListMarker(T, Ordered, StartNum, ItemText) then
+      begin
+        FlushPara;
+        InnerLines.Clear;
+        while (I < N) and IsListMarker(Trim(Lines[I]), IsOrd2, DumStart, Rest2) do
+        begin
+          Checkbox := '';
+          if (Pos('[ ] ', Rest2) = 1) then
+          begin
+            Checkbox := '<input type="checkbox" disabled> ';
+            Rest2 := Copy(Rest2, 5, Length(Rest2));
+          end
+          else if (Pos('[x] ', LowerCase(Rest2)) = 1) then
+          begin
+            Checkbox := '<input type="checkbox" disabled checked> ';
+            Rest2 := Copy(Rest2, 5, Length(Rest2));
+          end;
+          InnerLines.Add('<li>' + Checkbox + RenderInlineMd(Rest2) + '</li>');
+          Inc(I);
+        end;
+        if Ordered then Tag := 'ol' else Tag := 'ul';
+        if Ordered and (StartNum > 1) then StartAttr := ' start="' + IntToStr(StartNum) + '"' else StartAttr := '';
+        OutList.Add('<' + Tag + StartAttr + '>' + StringReplace(InnerLines.Text, #10, '', [rfReplaceAll]) + '</' + Tag + '>');
+        Continue;
+      end;
+
+      // Tables
+      if (Length(T) > 0) and (T[1] = '|') and (I + 1 < N) and IsTableSepLine(Lines[I + 1]) then
+      begin
+        FlushPara;
+        HeadCells := SplitTableCells(Line);
+        SepCells := SplitTableCells(Lines[I + 1]);
+        SetLength(Aligns, Length(SepCells));
+        for J := 0 to High(SepCells) do
+        begin
+          AlignStr := Trim(SepCells[J]);
+          if (Length(AlignStr) >= 2) and (AlignStr[1] = ':') and (AlignStr[Length(AlignStr)] = ':') then
+            Aligns[J] := 'center'
+          else if (Length(AlignStr) >= 1) and (AlignStr[Length(AlignStr)] = ':') then
+            Aligns[J] := 'right'
+          else
+            Aligns[J] := '';
+        end;
+        HtmlTbl := '<div class="md-table"><table><thead><tr>';
+        for J := 0 to High(HeadCells) do
+        begin
+          if (J <= High(Aligns)) and (Aligns[J] <> '') then
+            HtmlTbl := HtmlTbl + '<th style="text-align:' + Aligns[J] + '">' + RenderInlineMd(HeadCells[J]) + '</th>'
+          else
+            HtmlTbl := HtmlTbl + '<th>' + RenderInlineMd(HeadCells[J]) + '</th>';
+        end;
+        HtmlTbl := HtmlTbl + '</tr></thead><tbody>';
+        Inc(I, 2);
+        while (I < N) and (Length(Trim(Lines[I])) > 0) and (Trim(Lines[I])[1] = '|') do
+        begin
+          BodyCells := SplitTableCells(Lines[I]);
+          HtmlTbl := HtmlTbl + '<tr>';
+          for J := 0 to High(BodyCells) do
+          begin
+            if (J <= High(Aligns)) and (Aligns[J] <> '') then
+              HtmlTbl := HtmlTbl + '<td style="text-align:' + Aligns[J] + '">' + RenderInlineMd(BodyCells[J]) + '</td>'
+            else
+              HtmlTbl := HtmlTbl + '<td>' + RenderInlineMd(BodyCells[J]) + '</td>';
+          end;
+          HtmlTbl := HtmlTbl + '</tr>';
+          Inc(I);
+        end;
+        HtmlTbl := HtmlTbl + '</tbody></table></div>';
+        OutList.Add(HtmlTbl);
+        Continue;
+      end;
+
+      Para.Add(T);
+      Inc(I);
+    end;
+    FlushPara;
+    Result := TrimRight(OutList.Text);
+  finally
+    ReQuote.Free;
+    InnerLines.Free;
+    CodeLines.Free;
+    Para.Free;
+    OutList.Free;
+  end;
+end;
+
+function RenderMarkdown(const Text: AnsiString): AnsiString;
+var
+  Clean: AnsiString;
+  Lines: TStringArray;
+begin
+  Clean := StringReplace(Text, #13#10, #10, [rfReplaceAll]);
+  Clean := StringReplace(Clean, #13, #10, [rfReplaceAll]);
+  Lines := SplitString(Clean, #10);
+  Result := RenderBlocksMd(Lines, 0);
+end;
+
+function AnalyzeMarkdown(const Text: AnsiString): TLynVal;
+var
+  NoCode, H: AnsiString;
+  Mentions, Quotes: TLynVal;
+  Links, CodeBlocks, I, QId: Integer;
+  Re: TRegExpr;
+  Seen: TStringList;
+begin
+  NoCode := Text;
+  // Strip fenced code and inline code
+  Re := TRegExpr.Create('```[\s\S]*?```');
+  try
+    NoCode := Re.Replace(NoCode, '', False);
+  finally
+    Re.Free;
+  end;
+  Re := TRegExpr.Create('`[^`\n]+`');
+  try
+    NoCode := Re.Replace(NoCode, '', False);
+  finally
+    Re.Free;
+  end;
+
+  Mentions := LynArr;
+  Seen := TStringList.Create;
+  Re := TRegExpr.Create('(^|[^A-Za-z0-9_@/])@([A-Za-z0-9_]{2,30})');
+  try
+    if Re.Exec(NoCode) then
+      repeat
+        H := LowerCase(Re.Match[2]);
+        if Seen.IndexOf(H) < 0 then
+        begin
+          Seen.Add(H);
+          Mentions.Push(LynStr(H));
+        end;
+      until not Re.ExecNext;
+  finally
+    Re.Free;
+    Seen.Free;
+  end;
+
+  Quotes := LynArr;
+  Seen := TStringList.Create;
+  Re := TRegExpr.Create('\[quote=[A-Za-z0-9_]+#(\d+)\]');
+  try
+    Re.ModifierI := True;
+    if Re.Exec(Text) then
+      repeat
+        QId := StrToIntDef(Re.Match[1], 0);
+        if (QId > 0) and (Seen.IndexOf(IntToStr(QId)) < 0) then
+        begin
+          Seen.Add(IntToStr(QId));
+          Quotes.Push(LynInt(QId));
+        end;
+      until not Re.ExecNext;
+  finally
+    Re.Free;
+    Seen.Free;
+  end;
+
+  Links := 0;
+  Re := TRegExpr.Create('https?://');
+  try
+    Re.ModifierI := True;
+    if Re.Exec(NoCode) then
+      repeat
+        Inc(Links);
+      until not Re.ExecNext;
+  finally
+    Re.Free;
+  end;
+
+  CodeBlocks := 0;
+  I := 1;
+  while True do
+  begin
+    I := PosEx('```', Text, I);
+    if I = 0 then Break;
+    Inc(CodeBlocks);
+    Inc(I, 3);
+  end;
+  CodeBlocks := CodeBlocks div 2;
+
+  Result := LynObj([
+    LynStr('mentions'), Mentions,
+    LynStr('quotes'), Quotes,
+    LynStr('links'), LynInt(Links),
+    LynStr('codeBlocks'), LynInt(CodeBlocks)
+  ]);
+end;
+
+function PlainText(const Markdown: AnsiString): AnsiString;
+var
+  T: AnsiString;
+  Re: TRegExpr;
+begin
+  T := Markdown;
+  Re := TRegExpr.Create('\[quote[^\]]*\][\s\S]*?\[/quote\]');
+  try
+    Re.ModifierI := True;
+    T := Re.Replace(T, ' ', False);
+  finally
+    Re.Free;
+  end;
+  Re := TRegExpr.Create('```[\w+#.-]*\n?');
+  try
+    T := Re.Replace(T, ' ', False);
+  finally
+    Re.Free;
+  end;
+  Re := TRegExpr.Create('\[([^\]]+)\]\([^)]+\)');
+  try
+    T := Re.Replace(T, '$1', True);
+  finally
+    Re.Free;
+  end;
+  Re := TRegExpr.Create('[*~`#>|]+');
+  try
+    T := Re.Replace(T, ' ', False);
+  finally
+    Re.Free;
+  end;
+  Re := TRegExpr.Create('\s+');
+  try
+    T := Trim(Re.Replace(T, ' ', False));
+  finally
+    Re.Free;
+  end;
+  Result := T;
+end;
+
+function ExcerptText(const Markdown: AnsiString; MaxLen: Integer = 180): AnsiString;
+var
+  T: AnsiString;
+begin
+  T := ReplaceEmojis(PlainText(Markdown));
+  if Length(T) > MaxLen then
+    Result := TrimRight(Copy(T, 1, MaxLen - 1)) + '…'
+  else
+    Result := T;
+end;

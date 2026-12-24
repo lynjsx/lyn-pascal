@@ -1,0 +1,2472 @@
+// @Unit('coop_store')
+uses coop_format;
+
+function CoopGetStateJson(const Key: AnsiString): TLynVal;
+var
+  Row: TLynVal;
+  Ok: Boolean;
+begin
+  Row := DbOne('SELECT value FROM coop_state WHERE key = ?', [LynStr(Key)]);
+  if Row.IsNull then Exit(LynObj);
+  Result := LynJsonDecode(Row.GetStr('value', '{}'), Ok);
+  if (not Ok) or (Result.Kind <> lvObj) then Result := LynObj;
+end;
+
+procedure CoopSaveStateJson(const Key: AnsiString; const Val: TLynVal);
+begin
+  DbExec('INSERT OR REPLACE INTO coop_state (key, value) VALUES (?, ?)', [LynStr(Key), LynStr(Val.ToJson)]);
+end;
+
+function CoopGetTreasury: TLynVal;
+begin
+  Result := CoopGetStateJson('treasury');
+  if not Result.Has('cashOnHand') then Result['cashOnHand'] := LynFloat(420000);
+  if not Result.Has('interestEarned') then Result['interestEarned'] := LynFloat(18450);
+  if not Result.Has('feesEarned') then Result['feesEarned'] := LynFloat(3250);
+  if not Result.Has('storeRevenue') then Result['storeRevenue'] := LynFloat(48920);
+  if not Result.Has('dividendsPaid') then Result['dividendsPaid'] := LynFloat(12400);
+end;
+
+procedure CoopSaveTreasury(const T: TLynVal);
+begin
+  CoopSaveStateJson('treasury', T);
+end;
+
+function CoopGetPettyMeta: TLynVal;
+begin
+  Result := CoopGetStateJson('petty_cash');
+  if not Result.Has('fundLimit') then Result['fundLimit'] := LynFloat(25000);
+  if not Result.Has('balance') then Result['balance'] := LynFloat(18450);
+  if not Result.Has('lowThreshold') then Result['lowThreshold'] := LynFloat(5000);
+  if not Result.Has('custodianName') then Result['custodianName'] := LynStr('Sofia Cruz');
+end;
+
+procedure CoopSavePettyMeta(const P: TLynVal);
+begin
+  CoopSaveStateJson('petty_cash', P);
+end;
+
+function CoopRowToMember(const R: TLynVal; IncludeHash: Boolean): TLynVal;
+begin
+  if R.IsNull then Exit(LynNull);
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('memberCode'), LynStr(R.GetStr('member_code')),
+    LynStr('name'), LynStr(R.GetStr('name')),
+    LynStr('email'), LynStr(R.GetStr('email')),
+    LynStr('phone'), LynStr(R.GetStr('phone')),
+    LynStr('department'), LynStr(R.GetStr('department')),
+    LynStr('address'), LynStr(R.GetStr('address')),
+    LynStr('status'), LynStr(R.GetStr('status')),
+    LynStr('isEmployee'), LynBool(R.GetInt('is_employee') <> 0),
+    LynStr('staffRole'), LynStr(R.GetStr('staff_role', 'none')),
+    LynStr('monthlySalary'), LynFloat(R.GetFloat('monthly_salary')),
+    LynStr('isDirector'), LynBool(R.GetInt('is_director') <> 0),
+    LynStr('boardRole'), LynStr(R.GetStr('board_role', 'none')),
+    LynStr('shareCapital'), LynFloat(R.GetFloat('share_capital')),
+    LynStr('regularSavings'), LynFloat(R.GetFloat('regular_savings')),
+    LynStr('timeDeposit'), LynFloat(R.GetFloat('time_deposit')),
+    LynStr('rewardPoints'), LynInt(R.GetInt('reward_points')),
+    LynStr('pledgedShareCapital'), LynFloat(R.GetFloat('pledged_share_capital')),
+    LynStr('createdAt'), LynStr(R.GetStr('created_at')),
+    LynStr('approvedBy'), R.Get('approved_by', LynNull),
+    LynStr('approvedAt'), R.Get('approved_at', LynNull)
+  ]);
+  if IncludeHash then
+    Result['passwordHash'] := LynStr(R.GetStr('password_hash'));
+end;
+
+{ What a member may see of another one: no address, salary or balance }
+function CoopRowToDirectory(const R: TLynVal): TLynVal;
+begin
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('memberCode'), LynStr(R.GetStr('member_code')),
+    LynStr('name'), LynStr(R.GetStr('name')),
+    LynStr('status'), LynStr(R.GetStr('status')),
+    LynStr('isEmployee'), LynBool(R.GetInt('is_employee') <> 0),
+    LynStr('staffRole'), LynStr(R.GetStr('staff_role', 'none')),
+    LynStr('isDirector'), LynBool(R.GetInt('is_director') <> 0),
+    LynStr('boardRole'), LynStr(R.GetStr('board_role', 'none'))
+  ]);
+end;
+
+function CoopIsOffice(const M: TLynVal): Boolean;
+begin
+  Result := (not M.IsNull) and (M.GetStr('status') = 'active') and (M.GetBool('isEmployee') or M.GetBool('isDirector'));
+end;
+
+{ Salaries are for those who set them }
+function CoopMaySeePay(const M: TLynVal): Boolean;
+begin
+  Result := CoopIsOffice(M) and (M.GetBool('isDirector') or (M.GetStr('staffRole') = 'manager'));
+end;
+
+function CoopRowToLoanConfig(const R: TLynVal): TLynVal;
+begin
+  if R.IsNull then Exit(LynNull);
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('code'), LynStr(R.GetStr('code')),
+    LynStr('name'), LynStr(R.GetStr('name')),
+    LynStr('description'), LynStr(R.GetStr('description')),
+    LynStr('interestRateAnnual'), LynFloat(R.GetFloat('interest_rate_annual')),
+    LynStr('interestMethod'), LynStr(R.GetStr('interest_method', 'diminishing')),
+    LynStr('minAmount'), LynFloat(R.GetFloat('min_amount')),
+    LynStr('maxAmount'), LynFloat(R.GetFloat('max_amount')),
+    LynStr('minTermMonths'), LynInt(R.GetInt('min_term_months')),
+    LynStr('maxTermMonths'), LynInt(R.GetInt('max_term_months')),
+    LynStr('processingFeePct'), LynFloat(R.GetFloat('processing_fee_pct')),
+    LynStr('requiredCoMakers'), LynInt(R.GetInt('required_co_makers')),
+    LynStr('minShareCapitalRatio'), LynFloat(R.GetFloat('min_share_capital_ratio')),
+    LynStr('boardApprovalAbove'), LynFloat(R.GetFloat('board_approval_above')),
+    LynStr('isAppliance'), LynBool(R.GetInt('is_appliance') <> 0),
+    LynStr('active'), LynBool(R.GetInt('active') <> 0)
+  ]);
+end;
+
+function CoopRowToLoan(const R: TLynVal): TLynVal;
+var
+  Votes, Sched: TLynVal;
+  Ok1, Ok2: Boolean;
+begin
+  if R.IsNull then Exit(LynNull);
+  Votes := LynJsonDecode(R.GetStr('board_votes_json', '[]'), Ok1);
+  if (not Ok1) or (Votes.Kind <> lvArr) then Votes := LynArr;
+  Sched := LynJsonDecode(R.GetStr('schedule_json', '[]'), Ok2);
+  if (not Ok2) or (Sched.Kind <> lvArr) then Sched := LynArr;
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('loanNumber'), LynStr(R.GetStr('loan_number')),
+    LynStr('memberId'), LynInt(R.GetInt('member_id')),
+    LynStr('memberName'), LynStr(R.GetStr('member_name')),
+    LynStr('configId'), LynInt(R.GetInt('config_id')),
+    LynStr('configCode'), LynStr(R.GetStr('config_code')),
+    LynStr('configName'), LynStr(R.GetStr('config_name')),
+    LynStr('isAppliance'), LynBool(R.GetInt('is_appliance') <> 0),
+    LynStr('applianceProductId'), R.Get('appliance_product_id', LynNull),
+    LynStr('applianceName'), R.Get('appliance_name', LynNull),
+    LynStr('orderId'), R.Get('order_id', LynNull),
+    LynStr('cashPrice'), LynFloat(R.GetFloat('cash_price')),
+    LynStr('downPayment'), LynFloat(R.GetFloat('down_payment')),
+    LynStr('principal'), LynFloat(R.GetFloat('principal')),
+    LynStr('termMonths'), LynInt(R.GetInt('term_months')),
+    LynStr('interestRateAnnual'), LynFloat(R.GetFloat('interest_rate_annual')),
+    LynStr('interestMethod'), LynStr(R.GetStr('interest_method')),
+    LynStr('processingFee'), LynFloat(R.GetFloat('processing_fee')),
+    LynStr('netProceeds'), LynFloat(R.GetFloat('net_proceeds')),
+    LynStr('monthlyPayment'), LynFloat(R.GetFloat('monthly_payment')),
+    LynStr('totalInterest'), LynFloat(R.GetFloat('total_interest')),
+    LynStr('totalPayable'), LynFloat(R.GetFloat('total_payable')),
+    LynStr('remainingBalance'), LynFloat(R.GetFloat('remaining_balance')),
+    LynStr('purpose'), LynStr(R.GetStr('purpose')),
+    LynStr('status'), LynStr(R.GetStr('status')),
+    LynStr('deliveryStatus'), R.Get('delivery_status', LynNull),
+    LynStr('staffReviewedBy'), R.Get('staff_reviewed_by', LynNull),
+    LynStr('boardVotes'), Votes,
+    LynStr('rejectionReason'), R.Get('rejection_reason', LynNull),
+    LynStr('schedule'), Sched,
+    LynStr('createdAt'), LynStr(R.GetStr('created_at')),
+    LynStr('disbursedAt'), R.Get('disbursed_at', LynNull)
+  ]);
+end;
+
+function CoopRowToCoMaker(const R: TLynVal): TLynVal;
+begin
+  if R.IsNull then Exit(LynNull);
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('loanId'), LynInt(R.GetInt('loan_id')),
+    LynStr('loanNumber'), LynStr(R.GetStr('loan_number')),
+    LynStr('borrowerId'), LynInt(R.GetInt('borrower_id')),
+    LynStr('borrowerName'), LynStr(R.GetStr('borrower_name')),
+    LynStr('coMakerId'), LynInt(R.GetInt('co_maker_id')),
+    LynStr('coMakerName'), LynStr(R.GetStr('co_maker_name')),
+    LynStr('guaranteedAmount'), LynFloat(R.GetFloat('guaranteed_amount')),
+    LynStr('status'), LynStr(R.GetStr('status')),
+    LynStr('note'), R.Get('note', LynNull),
+    LynStr('respondedAt'), R.Get('responded_at', LynNull)
+  ]);
+end;
+
+function CoopRowToProduct(const R: TLynVal): TLynVal;
+begin
+  if R.IsNull then Exit(LynNull);
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('sku'), LynStr(R.GetStr('sku')),
+    LynStr('name'), LynStr(R.GetStr('name')),
+    LynStr('category'), LynStr(R.GetStr('category')),
+    LynStr('retailPrice'), LynFloat(R.GetFloat('retail_price')),
+    LynStr('memberPrice'), LynFloat(R.GetFloat('member_price')),
+    LynStr('stock'), LynInt(R.GetInt('stock')),
+    LynStr('applianceEligible'), LynBool(R.GetInt('appliance_eligible') <> 0),
+    LynStr('warrantyMonths'), LynInt(R.GetInt('warranty_months')),
+    LynStr('description'), LynStr(R.GetStr('description'))
+  ]);
+end;
+
+function CoopRowToOrder(const R: TLynVal): TLynVal;
+var
+  Items: TLynVal;
+  Ok: Boolean;
+begin
+  if R.IsNull then Exit(LynNull);
+  Items := LynJsonDecode(R.GetStr('items_json', '[]'), Ok);
+  if (not Ok) or (Items.Kind <> lvArr) then Items := LynArr;
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('orderNumber'), LynStr(R.GetStr('order_number')),
+    LynStr('memberId'), LynInt(R.GetInt('member_id')),
+    LynStr('memberName'), LynStr(R.GetStr('member_name')),
+    LynStr('items'), Items,
+    LynStr('totalAmount'), LynFloat(R.GetFloat('total_amount')),
+    LynStr('paymentMethod'), LynStr(R.GetStr('payment_method')),
+    LynStr('fulfillmentType'), LynStr(R.GetStr('fulfillment_type')),
+    LynStr('deliveryAddress'), LynStr(R.GetStr('delivery_address')),
+    LynStr('status'), LynStr(R.GetStr('status')),
+    LynStr('loanId'), R.Get('loan_id', LynNull),
+    LynStr('createdAt'), LynStr(R.GetStr('created_at'))
+  ]);
+end;
+
+function CoopRowToVoucher(const R: TLynVal): TLynVal;
+begin
+  if R.IsNull then Exit(LynNull);
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('voucherNo'), LynStr(R.GetStr('voucher_no')),
+    LynStr('requestedById'), LynInt(R.GetInt('requested_by_id')),
+    LynStr('requestedByName'), LynStr(R.GetStr('requested_by_name')),
+    LynStr('payee'), LynStr(R.GetStr('payee')),
+    LynStr('category'), LynStr(R.GetStr('category')),
+    LynStr('purpose'), LynStr(R.GetStr('purpose')),
+    LynStr('amount'), LynFloat(R.GetFloat('amount')),
+    LynStr('actualSpent'), R.Get('actual_spent', LynNull),
+    LynStr('receiptRef'), LynStr(R.GetStr('receipt_ref')),
+    LynStr('status'), LynStr(R.GetStr('status')),
+    LynStr('approvedBy'), R.Get('approved_by', LynNull),
+    LynStr('createdAt'), LynStr(R.GetStr('created_at')),
+    LynStr('updatedAt'), LynStr(R.GetStr('updated_at'))
+  ]);
+end;
+
+function CoopRowToReplenishment(const R: TLynVal): TLynVal;
+begin
+  if R.IsNull then Exit(LynNull);
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('amount'), LynFloat(R.GetFloat('amount')),
+    LynStr('byName'), LynStr(R.GetStr('by_name')),
+    LynStr('note'), LynStr(R.GetStr('note')),
+    LynStr('createdAt'), LynStr(R.GetStr('created_at'))
+  ]);
+end;
+
+function CoopRowToResolution(const R: TLynVal): TLynVal;
+var
+  Votes: TLynVal;
+  Ok: Boolean;
+begin
+  if R.IsNull then Exit(LynNull);
+  Votes := LynJsonDecode(R.GetStr('votes_json', '[]'), Ok);
+  if (not Ok) or (Votes.Kind <> lvArr) then Votes := LynArr;
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('code'), LynStr(R.GetStr('code')),
+    LynStr('title'), LynStr(R.GetStr('title')),
+    LynStr('category'), LynStr(R.GetStr('category')),
+    LynStr('summary'), LynStr(R.GetStr('summary')),
+    LynStr('proposedBy'), LynStr(R.GetStr('proposed_by')),
+    LynStr('status'), LynStr(R.GetStr('status')),
+    LynStr('votes'), Votes,
+    LynStr('createdAt'), LynStr(R.GetStr('created_at'))
+  ]);
+end;
+
+function CoopRowToRaffle(const R: TLynVal): TLynVal;
+var
+  Prizes, TixRows, TixArr, TR: TLynVal;
+  Ok: Boolean;
+  I: SizeInt;
+begin
+  if R.IsNull then Exit(LynNull);
+  Prizes := LynJsonDecode(R.GetStr('prizes_json', '[]'), Ok);
+  if (not Ok) or (Prizes.Kind <> lvArr) then Prizes := LynArr;
+  TixRows := DbQuery('SELECT * FROM raffle_tickets WHERE raffle_id = ? ORDER BY id ASC', [LynInt(R.GetInt('id'))]);
+  TixArr := LynArr;
+  for I := 0 to TixRows.Len - 1 do
+  begin
+    TR := TixRows.At[I];
+    TixArr.Push(LynObj([
+      LynStr('id'), LynInt(TR.GetInt('id')),
+      LynStr('ticketNo'), LynStr(TR.GetStr('ticket_no')),
+      LynStr('memberId'), LynInt(TR.GetInt('member_id')),
+      LynStr('memberName'), LynStr(TR.GetStr('member_name')),
+      LynStr('reason'), LynStr(TR.GetStr('reason')),
+      LynStr('issuedAt'), LynStr(TR.GetStr('issued_at'))
+    ]));
+  end;
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('title'), LynStr(R.GetStr('title')),
+    LynStr('description'), LynStr(R.GetStr('description')),
+    LynStr('drawDate'), LynStr(R.GetStr('draw_date')),
+    LynStr('status'), LynStr(R.GetStr('status')),
+    LynStr('prizes'), Prizes,
+    LynStr('tickets'), TixArr
+  ]);
+end;
+
+function CoopRowToTxn(const R: TLynVal): TLynVal;
+begin
+  if R.IsNull then Exit(LynNull);
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('memberId'), LynInt(R.GetInt('member_id')),
+    LynStr('memberName'), LynStr(R.GetStr('member_name')),
+    LynStr('accountType'), LynStr(R.GetStr('account_type')),
+    LynStr('txnType'), LynStr(R.GetStr('txn_type')),
+    LynStr('amount'), LynFloat(R.GetFloat('amount')),
+    LynStr('balanceAfter'), LynFloat(R.GetFloat('balance_after')),
+    LynStr('reference'), LynStr(R.GetStr('reference')),
+    LynStr('note'), LynStr(R.GetStr('note')),
+    LynStr('createdAt'), LynStr(R.GetStr('created_at'))
+  ]);
+end;
+
+function CoopRowToAudit(const R: TLynVal): TLynVal;
+begin
+  if R.IsNull then Exit(LynNull);
+  Result := LynObj([
+    LynStr('id'), LynInt(R.GetInt('id')),
+    LynStr('actorName'), LynStr(R.GetStr('actor_name')),
+    LynStr('action'), LynStr(R.GetStr('action')),
+    LynStr('target'), LynStr(R.GetStr('target')),
+    LynStr('detail'), LynStr(R.GetStr('detail')),
+    LynStr('createdAt'), LynStr(R.GetStr('created_at'))
+  ]);
+end;
+
+procedure CoopAddAudit(const ActorName, Action, Target, Detail: AnsiString);
+begin
+  DbExec(
+    'INSERT INTO audit_logs (actor_name, action, target, detail, created_at) VALUES (?,?,?,?,?)',
+    [LynStr(ActorName), LynStr(Action), LynStr(Target), LynStr(Detail), LynStr(CoopNowIso)]
+  );
+end;
+
+procedure CoopAddSavingsTxn(MemberId: Int64; const MemberName, AccountType, TxnType: AnsiString; Amount, BalanceAfter: Double; const Reference, Note: AnsiString);
+begin
+  DbExec(
+    'INSERT INTO savings_txns (member_id, member_name, account_type, txn_type, amount, balance_after, reference, note, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+    [LynInt(MemberId), LynStr(MemberName), LynStr(AccountType), LynStr(TxnType), LynFloat(CoopRound2(Amount)), LynFloat(CoopRound2(BalanceAfter)), LynStr(Reference), LynStr(Note), LynStr(CoopNowIso)]
+  );
+end;
+
+function CoopGetMemberById(MemberId: Int64): TLynVal;
+var
+  R: TLynVal;
+begin
+  R := DbOne('SELECT * FROM members WHERE id = ?', [LynInt(MemberId)]);
+  Result := CoopRowToMember(R, False);
+end;
+
+function CoopGetFirstPendingMember: TLynVal;
+var
+  R: TLynVal;
+begin
+  R := DbOne('SELECT * FROM members WHERE status = ''pending'' ORDER BY id ASC LIMIT 1');
+  Result := CoopRowToMember(R, False);
+end;
+
+function CoopAuthenticateUser(const Email, Password: AnsiString): TLynVal;
+var
+  Norm: AnsiString;
+  R, M: TLynVal;
+begin
+  Norm := LowerCase(Trim(Email));
+  R := DbOne('SELECT * FROM members WHERE LOWER(email) = ?', [LynStr(Norm)]);
+  if R.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Invalid email or password.')]));
+  if not LynVerifyPassword(Password, R.GetStr('password_hash')) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Invalid email or password.')]));
+  if (R.GetStr('status') = 'rejected') or (R.GetStr('status') = 'suspended') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Account is ' + R.GetStr('status') + '. Contact the cooperative office.')]));
+  M := CoopRowToMember(R, False);
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('member'), M]);
+end;
+
+function CoopQuickDemoLogin(const Email: AnsiString): TLynVal;
+var
+  Norm: AnsiString;
+  R, M: TLynVal;
+begin
+  Norm := LowerCase(Trim(Email));
+  R := DbOne('SELECT * FROM members WHERE LOWER(email) = ?', [LynStr(Norm)]);
+  if R.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Demo user not found.')]));
+  M := CoopRowToMember(R, False);
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('member'), M]);
+end;
+
+function CoopSignupMember(const Input: TLynVal): TLynVal;
+var
+  NameStr, EmailStr, PwStr, PhoneStr, DeptStr, AddrStr, CodeStr, HashStr: AnsiString;
+  Pledge: Double;
+  Existing, NewId: Int64;
+  M: TLynVal;
+begin
+  NameStr := Trim(Input.GetStr('name'));
+  EmailStr := LowerCase(Trim(Input.GetStr('email')));
+  PwStr := Input.GetStr('password');
+  if (NameStr = '') or (EmailStr = '') or (Length(PwStr) < 4) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Name, valid email, and password (min 4 chars) are required.')]));
+
+  Existing := DbScalar('SELECT COUNT(*) FROM members WHERE LOWER(email) = ?', [LynStr(EmailStr)]).AsInt(0);
+  if Existing > 0 then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('An account with this email already exists.')]));
+
+  Pledge := Max(500.0, CoopRound2(Input.GetFloat('pledgedShareCapital', 2000)));
+  PhoneStr := Trim(Input.GetStr('phone')); if PhoneStr = '' then PhoneStr := '0917-000-0000';
+  DeptStr := Trim(Input.GetStr('department')); if DeptStr = '' then DeptStr := 'General Member';
+  AddrStr := Trim(Input.GetStr('address')); if AddrStr = '' then AddrStr := 'Metro Manila';
+  HashStr := LynHashPassword(PwStr);
+  NewId := DbScalar('SELECT COALESCE(MAX(id), 0) + 1 FROM members').AsInt(1);
+  CodeStr := 'COOP-2026-' + CoopPadNum(NewId, 3);
+
+  DbExec(
+    'INSERT INTO members (member_code, name, email, password_hash, phone, department, address, status, is_employee, staff_role, monthly_salary, is_director, board_role, share_capital, regular_savings, time_deposit, reward_points, pledged_share_capital, created_at) VALUES (?,?,?,?,?,?,?,?,0,''none'',0,0,''none'',0,0,0,0,?,?)',
+    [LynStr(CodeStr), LynStr(NameStr), LynStr(EmailStr), LynStr(HashStr), LynStr(PhoneStr), LynStr(DeptStr), LynStr(AddrStr), LynStr('pending'), LynFloat(Pledge), LynStr(CoopNowIso)]
+  );
+  NewId := LynDbInstance.LastInsertId;
+  CoopAddAudit(NameStr, 'MEMBER_SIGNUP', CodeStr, 'Submitted signup with ₱' + formatMoney(LynFloat(Pledge)) + ' CBU pledge');
+  M := CoopGetMemberById(NewId);
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('member'), M]);
+end;
+
+function CoopGetNavBadges(MemberId: Int64): TLynVal;
+var
+  PendingCM, PendingSignups, PendingStaffLoans, PendingBoardLoans, OpenRes, PendingPC, PendingOrd: Int64;
+begin
+  PendingCM := DbScalar('SELECT COUNT(*) FROM co_maker_requests WHERE co_maker_id = ? AND status = ''pending''', [LynInt(MemberId)]).AsInt(0);
+  PendingSignups := DbScalar('SELECT COUNT(*) FROM members WHERE status = ''pending''').AsInt(0);
+  PendingStaffLoans := DbScalar('SELECT COUNT(*) FROM loans WHERE status IN (''pending_staff'', ''approved'')').AsInt(0);
+  PendingBoardLoans := DbScalar('SELECT COUNT(*) FROM loans WHERE status = ''pending_board''').AsInt(0);
+  OpenRes := DbScalar('SELECT COUNT(*) FROM board_resolutions WHERE status = ''open''').AsInt(0);
+  PendingPC := DbScalar('SELECT COUNT(*) FROM petty_cash_vouchers WHERE status IN (''requested'', ''approved'')').AsInt(0);
+  PendingOrd := DbScalar('SELECT COUNT(*) FROM store_orders WHERE status IN (''pending_fulfillment'', ''ready_for_release'')').AsInt(0);
+  Result := LynObj([
+    LynStr('pendingCoMaker'), LynInt(PendingCM),
+    LynStr('pendingApprovals'), LynInt(PendingSignups + PendingStaffLoans + PendingPC),
+    LynStr('pendingBoard'), LynInt(PendingBoardLoans + OpenRes),
+    LynStr('pendingOrders'), LynInt(PendingOrd)
+  ]);
+end;
+
+function CoopGetCoopBalanceSheet: TLynVal;
+var
+  T, P: TLynVal;
+  ShareCap, RegSav, TimeDep, LoansRec, InvVal, PcBal, PcSpent: Double;
+  TotalAssets, TotalLiab, NetSurplus: Double;
+  ActiveMembers, PendingMembers, ActiveLoans: Int64;
+begin
+  T := CoopGetTreasury;
+  P := CoopGetPettyMeta;
+  ShareCap := CoopRound2(DbScalar('SELECT COALESCE(SUM(share_capital), 0) FROM members WHERE status = ''active''').AsFloat(0));
+  RegSav := CoopRound2(DbScalar('SELECT COALESCE(SUM(regular_savings), 0) FROM members WHERE status = ''active''').AsFloat(0));
+  TimeDep := CoopRound2(DbScalar('SELECT COALESCE(SUM(time_deposit), 0) FROM members WHERE status = ''active''').AsFloat(0));
+  LoansRec := CoopRound2(DbScalar('SELECT COALESCE(SUM(remaining_balance), 0) FROM loans WHERE status = ''active''').AsFloat(0));
+  InvVal := CoopRound2(DbScalar('SELECT COALESCE(SUM(member_price * stock), 0) FROM store_products').AsFloat(0));
+  PcBal := CoopRound2(P.GetFloat('balance'));
+  PcSpent := CoopRound2(DbScalar('SELECT COALESCE(SUM(COALESCE(actual_spent, amount)), 0) FROM petty_cash_vouchers WHERE status IN (''disbursed'', ''liquidated'')').AsFloat(0));
+
+  TotalAssets := CoopRound2(T.GetFloat('cashOnHand') + PcBal + LoansRec + InvVal);
+  TotalLiab := CoopRound2(ShareCap + RegSav + TimeDep);
+  NetSurplus := CoopRound2(T.GetFloat('interestEarned') + T.GetFloat('feesEarned') + T.GetFloat('storeRevenue') - PcSpent - T.GetFloat('dividendsPaid'));
+  ActiveMembers := DbScalar('SELECT COUNT(*) FROM members WHERE status = ''active''').AsInt(0);
+  PendingMembers := DbScalar('SELECT COUNT(*) FROM members WHERE status = ''pending''').AsInt(0);
+  ActiveLoans := DbScalar('SELECT COUNT(*) FROM loans WHERE status = ''active''').AsInt(0);
+
+  Result := LynObj([
+    LynStr('cashOnHand'), LynFloat(T.GetFloat('cashOnHand')),
+    LynStr('pettyCashBalance'), LynFloat(PcBal),
+    LynStr('loansReceivable'), LynFloat(LoansRec),
+    LynStr('storeInventoryValue'), LynFloat(InvVal),
+    LynStr('totalAssets'), LynFloat(TotalAssets),
+    LynStr('memberShareCapital'), LynFloat(ShareCap),
+    LynStr('memberRegularSavings'), LynFloat(RegSav),
+    LynStr('memberTimeDeposits'), LynFloat(TimeDep),
+    LynStr('totalLiabilities'), LynFloat(TotalLiab),
+    LynStr('interestEarned'), LynFloat(T.GetFloat('interestEarned')),
+    LynStr('feesEarned'), LynFloat(T.GetFloat('feesEarned')),
+    LynStr('storeRevenue'), LynFloat(T.GetFloat('storeRevenue')),
+    LynStr('pettyCashSpent'), LynFloat(PcSpent),
+    LynStr('dividendsPaid'), LynFloat(T.GetFloat('dividendsPaid')),
+    LynStr('netSurplus'), LynFloat(NetSurplus),
+    LynStr('activeMemberCount'), LynInt(ActiveMembers),
+    LynStr('pendingMemberCount'), LynInt(PendingMembers),
+    LynStr('activeLoanCount'), LynInt(ActiveLoans)
+  ]);
+end;
+
+function CoopGetDashboardData(MemberId: Int64): TLynVal;
+var
+  M, Rows, RecentTxns, PendingCM, OpenRes, RecentAudit: TLynVal;
+  LoanBal, CmExp: Double;
+  MyLoansCnt, MyOrdCnt, MyTixCnt: Int64;
+  I: SizeInt;
+begin
+  M := CoopGetMemberById(MemberId);
+  if M.IsNull then Exit(LynNull);
+
+  LoanBal := CoopRound2(DbScalar('SELECT COALESCE(SUM(remaining_balance), 0) FROM loans WHERE member_id = ? AND status = ''active''', [LynInt(MemberId)]).AsFloat(0));
+  CmExp := CoopRound2(DbScalar(
+    'SELECT COALESCE(SUM(c.guaranteed_amount), 0) FROM co_maker_requests c JOIN loans l ON l.id = c.loan_id ' +
+    'WHERE c.co_maker_id = ? AND c.status = ''accepted'' AND l.status NOT IN (''paid'', ''rejected'')',
+    [LynInt(MemberId)]
+  ).AsFloat(0));
+  MyLoansCnt := DbScalar('SELECT COUNT(*) FROM loans WHERE member_id = ?', [LynInt(MemberId)]).AsInt(0);
+  MyOrdCnt := DbScalar('SELECT COUNT(*) FROM store_orders WHERE member_id = ?', [LynInt(MemberId)]).AsInt(0);
+  MyTixCnt := DbScalar(
+    'SELECT COUNT(*) FROM raffle_tickets t JOIN raffles r ON r.id = t.raffle_id WHERE t.member_id = ? AND r.status = ''open''',
+    [LynInt(MemberId)]
+  ).AsInt(0);
+
+  Rows := DbQuery('SELECT * FROM savings_txns WHERE member_id = ? ORDER BY id DESC LIMIT 8', [LynInt(MemberId)]);
+  RecentTxns := LynArr;
+  for I := 0 to Rows.Len - 1 do RecentTxns.Push(CoopRowToTxn(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM co_maker_requests WHERE co_maker_id = ? AND status = ''pending'' ORDER BY id DESC', [LynInt(MemberId)]);
+  PendingCM := LynArr;
+  for I := 0 to Rows.Len - 1 do PendingCM.Push(CoopRowToCoMaker(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM board_resolutions WHERE status = ''open'' ORDER BY id DESC LIMIT 4');
+  OpenRes := LynArr;
+  for I := 0 to Rows.Len - 1 do OpenRes.Push(CoopRowToResolution(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 6');
+  RecentAudit := LynArr;
+  for I := 0 to Rows.Len - 1 do RecentAudit.Push(CoopRowToAudit(Rows.At[I]));
+
+  Result := LynObj([
+    LynStr('member'), M,
+    LynStr('loanBalance'), LynFloat(LoanBal),
+    LynStr('coMakerExposure'), LynFloat(CmExp),
+    LynStr('pendingCoMakerCount'), LynInt(PendingCM.Len),
+    LynStr('myLoansCount'), LynInt(MyLoansCnt),
+    LynStr('myOrdersCount'), LynInt(MyOrdCnt),
+    LynStr('myTicketCount'), LynInt(MyTixCnt),
+    LynStr('recentTxns'), RecentTxns,
+    LynStr('pendingCoMakerList'), PendingCM,
+    LynStr('openResolutions'), OpenRes,
+    LynStr('recentAudit'), RecentAudit,
+    LynStr('badges'), CoopGetNavBadges(MemberId)
+  ]);
+end;
+
+function CoopGetMemberBalanceView(MemberId: Int64): TLynVal;
+var
+  M, Rows, ActiveLoans, Txns: TLynVal;
+  TotalSav, TotalLoanBal, CmLiab, NetEq: Double;
+  I: SizeInt;
+begin
+  M := CoopGetMemberById(MemberId);
+  if M.IsNull then Exit(LynNull);
+  TotalSav := CoopRound2(M.GetFloat('shareCapital') + M.GetFloat('regularSavings') + M.GetFloat('timeDeposit'));
+
+  Rows := DbQuery('SELECT * FROM loans WHERE member_id = ? AND status IN (''active'', ''approved'') ORDER BY id DESC', [LynInt(MemberId)]);
+  ActiveLoans := LynArr;
+  TotalLoanBal := 0;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    ActiveLoans.Push(CoopRowToLoan(Rows.At[I]));
+    TotalLoanBal := TotalLoanBal + Rows.At[I].GetFloat('remaining_balance');
+  end;
+  TotalLoanBal := CoopRound2(TotalLoanBal);
+
+  CmLiab := CoopRound2(DbScalar(
+    'SELECT COALESCE(SUM(c.guaranteed_amount), 0) FROM co_maker_requests c JOIN loans l ON l.id = c.loan_id ' +
+    'WHERE c.co_maker_id = ? AND c.status = ''accepted'' AND l.status = ''active''',
+    [LynInt(MemberId)]
+  ).AsFloat(0));
+  NetEq := CoopRound2(TotalSav - TotalLoanBal);
+
+  Rows := DbQuery('SELECT * FROM savings_txns WHERE member_id = ? ORDER BY id DESC', [LynInt(MemberId)]);
+  Txns := LynArr;
+  for I := 0 to Rows.Len - 1 do Txns.Push(CoopRowToTxn(Rows.At[I]));
+
+  Result := LynObj([
+    LynStr('member'), M,
+    LynStr('totalSavings'), LynFloat(TotalSav),
+    LynStr('totalLoanBalance'), LynFloat(TotalLoanBal),
+    LynStr('coMakerLiability'), LynFloat(CmLiab),
+    LynStr('netEquity'), LynFloat(NetEq),
+    LynStr('activeLoans'), ActiveLoans,
+    LynStr('transactions'), Txns
+  ]);
+end;
+
+function CoopGetMemberLedgerRows(MemberId: Int64): TLynVal;
+var
+  Rows: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery('SELECT * FROM savings_txns WHERE member_id = ? ORDER BY id DESC', [LynInt(MemberId)]);
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do Result.Push(CoopRowToTxn(Rows.At[I]));
+end;
+
+function CoopGetAllLedgerRows: TLynVal;
+var
+  Rows: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery('SELECT * FROM savings_txns ORDER BY id DESC LIMIT 200');
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do Result.Push(CoopRowToTxn(Rows.At[I]));
+end;
+
+// --- Savings ---
+
+function CoopGetSavingsPageData(MemberId: Int64): TLynVal;
+var
+  M, Rows, Txns, MembersArr: TLynVal;
+  I: SizeInt;
+begin
+  M := CoopGetMemberById(MemberId);
+  if M.IsNull then Exit(LynNull);
+  Rows := DbQuery('SELECT * FROM savings_txns WHERE member_id = ? ORDER BY id DESC LIMIT 30', [LynInt(MemberId)]);
+  Txns := LynArr;
+  for I := 0 to Rows.Len - 1 do Txns.Push(CoopRowToTxn(Rows.At[I]));
+  Rows := DbQuery('SELECT * FROM members WHERE status = ''active'' ORDER BY id ASC');
+  MembersArr := LynArr;
+  if CoopIsOffice(M) then
+    for I := 0 to Rows.Len - 1 do MembersArr.Push(CoopRowToDirectory(Rows.At[I]));
+  Result := LynObj([
+    LynStr('member'), M,
+    LynStr('transactions'), Txns,
+    LynStr('allMembers'), MembersArr
+  ]);
+end;
+
+function CoopDepositSavings(ActorId, TargetMemberId: Int64; const AccountType: AnsiString; Amount: Double; const Note: AnsiString): TLynVal;
+var
+  Actor, Target, T: TLynVal;
+  Amt, NewBal: Double;
+  CleanNote: AnsiString;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  Target := CoopGetMemberById(TargetMemberId);
+  Amt := CoopRound2(Amount);
+  if Actor.IsNull or (Actor.GetStr('status') <> 'active') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Active account required.')]));
+  if Target.IsNull or (Target.GetStr('status') <> 'active') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Target active member not found.')]));
+  // A deposit is cash that somebody else has counted: nobody writes one into an own account
+  if not CoopIsOffice(Actor) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Deposits are recorded by staff at the counter.')]));
+  if Actor.GetInt('id') = Target.GetInt('id') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('A colleague has to record a deposit into your own account.')]));
+  if Amt <= 0 then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Amount must be greater than zero.')]));
+
+  CleanNote := Trim(Note);
+  if AccountType = 'share_capital' then
+  begin
+    NewBal := CoopRound2(Target.GetFloat('shareCapital') + Amt);
+    DbExec('UPDATE members SET share_capital = ? WHERE id = ?', [LynFloat(NewBal), LynInt(TargetMemberId)]);
+    if CleanNote = '' then CleanNote := 'Share Capital (CBU) deposit';
+    CoopAddSavingsTxn(TargetMemberId, Target.GetStr('name'), 'share_capital', 'deposit', Amt, NewBal, 'DEP-' + CoopRefSuffix, CleanNote);
+  end
+  else if AccountType = 'time_deposit' then
+  begin
+    NewBal := CoopRound2(Target.GetFloat('timeDeposit') + Amt);
+    DbExec('UPDATE members SET time_deposit = ? WHERE id = ?', [LynFloat(NewBal), LynInt(TargetMemberId)]);
+    if CleanNote = '' then CleanNote := 'Time Deposit placement';
+    CoopAddSavingsTxn(TargetMemberId, Target.GetStr('name'), 'time_deposit', 'deposit', Amt, NewBal, 'TD-' + CoopRefSuffix, CleanNote);
+  end
+  else
+  begin
+    NewBal := CoopRound2(Target.GetFloat('regularSavings') + Amt);
+    DbExec('UPDATE members SET regular_savings = ? WHERE id = ?', [LynFloat(NewBal), LynInt(TargetMemberId)]);
+    if CleanNote = '' then CleanNote := 'Regular savings deposit';
+    CoopAddSavingsTxn(TargetMemberId, Target.GetStr('name'), 'regular_savings', 'deposit', Amt, NewBal, 'SAV-' + CoopRefSuffix, CleanNote);
+  end;
+
+  T := CoopGetTreasury;
+  T['cashOnHand'] := LynFloat(CoopRound2(T.GetFloat('cashOnHand') + Amt));
+  CoopSaveTreasury(T);
+  CoopAddAudit(Actor.GetStr('name'), 'SAVINGS_DEPOSIT', Target.GetStr('memberCode'), 'Deposited ₱' + formatMoney(LynFloat(Amt)) + ' to ' + AccountType);
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopWithdrawSavings(MemberId: Int64; const AccountType: AnsiString; Amount: Double; const Note: AnsiString): TLynVal;
+var
+  M, T: TLynVal;
+  Amt, NewBal: Double;
+  CleanNote: AnsiString;
+begin
+  M := CoopGetMemberById(MemberId);
+  Amt := CoopRound2(Amount);
+  if M.IsNull or (M.GetStr('status') <> 'active') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Active member required.')]));
+  if Amt <= 0 then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Amount must be positive.')]));
+
+  CleanNote := Trim(Note);
+  if AccountType = 'share_capital' then
+  begin
+    if M.GetFloat('shareCapital') - Amt < 1000.0 then
+      Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Minimum ₱1,000 Share Capital (CBU) must remain locked.')]));
+    NewBal := CoopRound2(M.GetFloat('shareCapital') - Amt);
+    DbExec('UPDATE members SET share_capital = ? WHERE id = ?', [LynFloat(NewBal), LynInt(MemberId)]);
+    if CleanNote = '' then CleanNote := 'Share Capital withdrawal';
+    CoopAddSavingsTxn(MemberId, M.GetStr('name'), 'share_capital', 'withdrawal', -Amt, NewBal, 'WDR-' + CoopRefSuffix, CleanNote);
+  end
+  else if AccountType = 'time_deposit' then
+  begin
+    if Amt > M.GetFloat('timeDeposit') then
+      Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Insufficient Time Deposit balance.')]));
+    NewBal := CoopRound2(M.GetFloat('timeDeposit') - Amt);
+    DbExec('UPDATE members SET time_deposit = ? WHERE id = ?', [LynFloat(NewBal), LynInt(MemberId)]);
+    if CleanNote = '' then CleanNote := 'Time Deposit redemption';
+    CoopAddSavingsTxn(MemberId, M.GetStr('name'), 'time_deposit', 'withdrawal', -Amt, NewBal, 'WDR-' + CoopRefSuffix, CleanNote);
+  end
+  else
+  begin
+    if Amt > M.GetFloat('regularSavings') then
+      Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Insufficient Regular Savings balance.')]));
+    NewBal := CoopRound2(M.GetFloat('regularSavings') - Amt);
+    DbExec('UPDATE members SET regular_savings = ? WHERE id = ?', [LynFloat(NewBal), LynInt(MemberId)]);
+    if CleanNote = '' then CleanNote := 'Savings withdrawal';
+    CoopAddSavingsTxn(MemberId, M.GetStr('name'), 'regular_savings', 'withdrawal', -Amt, NewBal, 'WDR-' + CoopRefSuffix, CleanNote);
+  end;
+
+  T := CoopGetTreasury;
+  T['cashOnHand'] := LynFloat(CoopRound2(T.GetFloat('cashOnHand') - Amt));
+  CoopSaveTreasury(T);
+  CoopAddAudit(M.GetStr('name'), 'SAVINGS_WITHDRAWAL', M.GetStr('memberCode'), 'Withdrew ₱' + formatMoney(LynFloat(Amt)) + ' from ' + AccountType);
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopTransferSavings(MemberId: Int64; const FromAccount, ToAccount: AnsiString; Amount: Double): TLynVal;
+var
+  M: TLynVal;
+  Amt, FromBal, ToBal: Double;
+  FromCol, ToCol, Ref: AnsiString;
+begin
+  M := CoopGetMemberById(MemberId);
+  Amt := CoopRound2(Amount);
+  if M.IsNull or (M.GetStr('status') <> 'active') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Active member required.')]));
+  if FromAccount = ToAccount then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Choose two different accounts.')]));
+  if Amt <= 0 then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Invalid transfer amount.')]));
+
+  if FromAccount = 'share_capital' then begin FromCol := 'share_capital'; FromBal := M.GetFloat('shareCapital'); end
+  else if FromAccount = 'regular_savings' then begin FromCol := 'regular_savings'; FromBal := M.GetFloat('regularSavings'); end
+  else if FromAccount = 'time_deposit' then begin FromCol := 'time_deposit'; FromBal := M.GetFloat('timeDeposit'); end
+  else Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Invalid source account.')]));
+
+  if ToAccount = 'share_capital' then begin ToCol := 'share_capital'; ToBal := M.GetFloat('shareCapital'); end
+  else if ToAccount = 'regular_savings' then begin ToCol := 'regular_savings'; ToBal := M.GetFloat('regularSavings'); end
+  else if ToAccount = 'time_deposit' then begin ToCol := 'time_deposit'; ToBal := M.GetFloat('timeDeposit'); end
+  else Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Invalid destination account.')]));
+
+  if (FromAccount = 'share_capital') and (FromBal - Amt < 1000.0) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Minimum ₱1,000 Share Capital must be retained.')]));
+  if FromBal < Amt then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Insufficient source balance.')]));
+
+  FromBal := CoopRound2(FromBal - Amt);
+  ToBal := CoopRound2(ToBal + Amt);
+  DbExec('UPDATE members SET ' + FromCol + ' = ?, ' + ToCol + ' = ? WHERE id = ?', [LynFloat(FromBal), LynFloat(ToBal), LynInt(MemberId)]);
+  Ref := 'TRF-' + CoopRefSuffix;
+  CoopAddSavingsTxn(MemberId, M.GetStr('name'), FromAccount, 'transfer_out', -Amt, FromBal, Ref, 'Transfer to ' + ToAccount);
+  CoopAddSavingsTxn(MemberId, M.GetStr('name'), ToAccount, 'transfer_in', Amt, ToBal, Ref, 'Transfer from ' + FromAccount);
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopDistributeDividends(ActorId: Int64; SavingsPct, CbuPct: Double): TLynVal;
+var
+  Actor, Rows, M, T: TLynVal;
+  SRate, CRate, SavInt, CbuDiv, NewSav, NewCbu, TotalPosted: Double;
+  I: SizeInt;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Only Staff or Board Directors can post dividends.')]));
+  SRate := Max(0.0, SavingsPct) / 100.0;
+  CRate := Max(0.0, CbuPct) / 100.0;
+  TotalPosted := 0.0;
+
+  Rows := DbQuery('SELECT * FROM members WHERE status = ''active'' ORDER BY id ASC');
+  for I := 0 to Rows.Len - 1 do
+  begin
+    M := CoopRowToMember(Rows.At[I], False);
+    SavInt := CoopRound2(M.GetFloat('regularSavings') * SRate);
+    CbuDiv := CoopRound2(M.GetFloat('shareCapital') * CRate);
+    if SavInt > 0 then
+    begin
+      NewSav := CoopRound2(M.GetFloat('regularSavings') + SavInt);
+      DbExec('UPDATE members SET regular_savings = ? WHERE id = ?', [LynFloat(NewSav), LynInt(M.GetInt('id'))]);
+      CoopAddSavingsTxn(M.GetInt('id'), M.GetStr('name'), 'regular_savings', 'interest', SavInt, NewSav, 'INT-POST', 'Savings interest (' + FloatToStr(SavingsPct) + '%)');
+      TotalPosted := TotalPosted + SavInt;
+    end;
+    if CbuDiv > 0 then
+    begin
+      NewCbu := CoopRound2(M.GetFloat('shareCapital') + CbuDiv);
+      DbExec('UPDATE members SET share_capital = ? WHERE id = ?', [LynFloat(NewCbu), LynInt(M.GetInt('id'))]);
+      CoopAddSavingsTxn(M.GetInt('id'), M.GetStr('name'), 'share_capital', 'dividend', CbuDiv, NewCbu, 'DIV-POST', 'CBU dividend (' + FloatToStr(CbuPct) + '%)');
+      TotalPosted := TotalPosted + CbuDiv;
+    end;
+  end;
+  TotalPosted := CoopRound2(TotalPosted);
+  T := CoopGetTreasury;
+  T['dividendsPaid'] := LynFloat(CoopRound2(T.GetFloat('dividendsPaid') + TotalPosted));
+  CoopSaveTreasury(T);
+  CoopAddAudit(Actor.GetStr('name'), 'DIVIDEND_POST', 'ALL_MEMBERS', 'Posted ₱' + formatMoney(LynFloat(TotalPosted)) + ' in interest & dividends');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('totalPosted'), LynFloat(TotalPosted)]);
+end;
+
+// --- Loans & Calculator & Co-Makers ---
+
+function CoopComputeQuote(const Cfg: TLynVal; Principal: Double; TermMonths: Integer; DownPayment: Double): TLynVal;
+var
+  Financed, AnnualRate, ProcFee, NetProc, Monthly, TotalInt, TotalPay, R, Factor: Double;
+  Months: Integer;
+begin
+  Financed := Max(0.0, CoopRound2(Principal));
+  Months := Max(1, TermMonths);
+  AnnualRate := Cfg.GetFloat('interestRateAnnual') / 100.0;
+  ProcFee := CoopRound2(Financed * (Cfg.GetFloat('processingFeePct') / 100.0));
+  NetProc := CoopRound2(Financed - ProcFee);
+
+  if Cfg.GetStr('interestMethod') = 'flat' then
+  begin
+    TotalInt := CoopRound2(Financed * AnnualRate * (Months / 12.0));
+    Monthly := CoopRound2((Financed + TotalInt) / Months);
+  end
+  else
+  begin
+    R := AnnualRate / 12.0;
+    if R = 0.0 then
+    begin
+      Monthly := CoopRound2(Financed / Months);
+      TotalInt := 0.0;
+    end
+    else
+    begin
+      Factor := Power(1.0 + R, Months);
+      Monthly := CoopRound2((Financed * R * Factor) / (Factor - 1.0));
+      TotalInt := CoopRound2(Monthly * Months - Financed);
+    end;
+  end;
+  TotalPay := CoopRound2(Financed + TotalInt);
+  Result := LynObj([
+    LynStr('principal'), LynFloat(Financed),
+    LynStr('downPayment'), LynFloat(CoopRound2(Max(0.0, DownPayment))),
+    LynStr('termMonths'), LynInt(Months),
+    LynStr('interestRateAnnual'), LynFloat(Cfg.GetFloat('interestRateAnnual')),
+    LynStr('interestMethod'), LynStr(Cfg.GetStr('interestMethod')),
+    LynStr('processingFee'), LynFloat(ProcFee),
+    LynStr('netProceeds'), LynFloat(NetProc),
+    LynStr('monthlyPayment'), LynFloat(Monthly),
+    LynStr('totalInterest'), LynFloat(TotalInt),
+    LynStr('totalPayable'), LynFloat(TotalPay)
+  ]);
+end;
+
+function CoopBuildSchedule(const Quote: TLynVal; const StartDateStr: AnsiString): TLynVal;
+var
+  StartStr, DueDate: AnsiString;
+  Remaining, R, IntPortion, PrinPortion, RowTotal: Double;
+  Months, I: Integer;
+begin
+  Result := LynArr;
+  StartStr := StartDateStr;
+  if StartStr = '' then StartStr := CoopTodayStr;
+  Remaining := Quote.GetFloat('principal');
+  Months := Integer(Quote.GetInt('termMonths', 1));
+  if Months < 1 then Months := 1;
+  R := (Quote.GetFloat('interestRateAnnual') / 100.0) / 12.0;
+
+  for I := 1 to Months do
+  begin
+    DueDate := CoopAddMonths(StartStr, I);
+    if Quote.GetStr('interestMethod') = 'flat' then
+    begin
+      IntPortion := CoopRound2(Quote.GetFloat('totalInterest') / Months);
+      if I = Months then PrinPortion := CoopRound2(Remaining)
+      else PrinPortion := CoopRound2(Quote.GetFloat('principal') / Months);
+    end
+    else
+    begin
+      IntPortion := CoopRound2(Remaining * R);
+      if I = Months then PrinPortion := CoopRound2(Remaining)
+      else PrinPortion := CoopRound2(Quote.GetFloat('monthlyPayment') - IntPortion);
+    end;
+    RowTotal := CoopRound2(PrinPortion + IntPortion);
+    Remaining := Max(0.0, CoopRound2(Remaining - PrinPortion));
+    Result.Push(LynObj([
+      LynStr('installment'), LynInt(I),
+      LynStr('dueDate'), LynStr(DueDate),
+      LynStr('principal'), LynFloat(PrinPortion),
+      LynStr('interest'), LynFloat(IntPortion),
+      LynStr('total'), LynFloat(RowTotal),
+      LynStr('balanceAfter'), LynFloat(Remaining),
+      LynStr('paid'), LynBool(False),
+      LynStr('paidAt'), LynNull
+    ]));
+  end;
+end;
+
+function CoopPreviewLoanQuote(ConfigId: Int64; Principal: Double; TermMonths: Integer; DownPayment: Double): TLynVal;
+var
+  Row, Cfg, Quote, Sched: TLynVal;
+begin
+  Row := DbOne('SELECT * FROM loan_configs WHERE id = ?', [LynInt(ConfigId)]);
+  if Row.IsNull then Exit(LynNull);
+  Cfg := CoopRowToLoanConfig(Row);
+  Quote := CoopComputeQuote(Cfg, Principal, TermMonths, DownPayment);
+  Sched := CoopBuildSchedule(Quote, CoopTodayStr);
+  Result := LynObj([LynStr('quote'), Quote, LynStr('schedule'), Sched]);
+end;
+
+function CoopGetLoanPageData(MemberId: Int64): TLynVal;
+var
+  M, Rows, Configs, MyLoans, InCM, OutCM, Peers, Apps, R: TLynVal;
+  I: SizeInt;
+begin
+  M := CoopGetMemberById(MemberId);
+  if M.IsNull then Exit(LynNull);
+
+  Rows := DbQuery('SELECT * FROM loan_configs ORDER BY id ASC');
+  Configs := LynArr;
+  for I := 0 to Rows.Len - 1 do Configs.Push(CoopRowToLoanConfig(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM loans WHERE member_id = ? ORDER BY id DESC', [LynInt(MemberId)]);
+  MyLoans := LynArr;
+  for I := 0 to Rows.Len - 1 do MyLoans.Push(CoopRowToLoan(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM co_maker_requests WHERE co_maker_id = ? ORDER BY id DESC', [LynInt(MemberId)]);
+  InCM := LynArr;
+  for I := 0 to Rows.Len - 1 do InCM.Push(CoopRowToCoMaker(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM co_maker_requests WHERE borrower_id = ? ORDER BY id DESC', [LynInt(MemberId)]);
+  OutCM := LynArr;
+  for I := 0 to Rows.Len - 1 do OutCM.Push(CoopRowToCoMaker(Rows.At[I]));
+
+  Rows := DbQuery('SELECT id, name, member_code FROM members WHERE status = ''active'' AND id <> ? ORDER BY id ASC', [LynInt(MemberId)]);
+  Peers := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    R := Rows.At[I];
+    Peers.Push(LynObj([
+      LynStr('id'), LynInt(R.GetInt('id')),
+      LynStr('name'), LynStr(R.GetStr('name')),
+      LynStr('memberCode'), LynStr(R.GetStr('member_code'))
+    ]));
+  end;
+
+  Rows := DbQuery('SELECT * FROM store_products WHERE appliance_eligible = 1 AND stock > 0 ORDER BY id ASC');
+  Apps := LynArr;
+  for I := 0 to Rows.Len - 1 do Apps.Push(CoopRowToProduct(Rows.At[I]));
+
+  Result := LynObj([
+    LynStr('member'), M,
+    LynStr('configs'), Configs,
+    LynStr('myLoans'), MyLoans,
+    LynStr('incomingCoMaker'), InCM,
+    LynStr('coMakerDetails'), OutCM,
+    LynStr('peers'), Peers,
+    LynStr('appliances'), Apps
+  ]);
+end;
+
+function CoopSaveLoanConfig(ActorId: Int64; const Input: TLynVal): TLynVal;
+var
+  Actor: TLynVal;
+  Id: Int64;
+  CodeStr, NameStr, DescStr, MethodStr: AnsiString;
+  Rate, MinAmt, MaxAmt, FeePct, CbuRatio, BoardAbove: Double;
+  MinTerm, MaxTerm, ReqCm, IsApp, IsAct: Integer;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Only Staff or Board Directors can configure loan products.')]));
+
+  Id := Input.GetInt('id', 0);
+  CodeStr := Copy(UpperCase(Trim(Input.GetStr('code', 'CUSTOM'))), 1, 8);
+  if CodeStr = '' then CodeStr := 'CUSTOM';
+  NameStr := Trim(Input.GetStr('name'));
+  DescStr := Trim(Input.GetStr('description'));
+  Rate := Max(0.0, Input.GetFloat('interestRateAnnual', 10));
+  if Input.GetStr('interestMethod') = 'flat' then MethodStr := 'flat' else MethodStr := 'diminishing';
+  MinAmt := Max(500.0, Input.GetFloat('minAmount', 3000));
+  MaxAmt := Max(1000.0, Input.GetFloat('maxAmount', 50000));
+  MinTerm := Max(1, Integer(Input.GetInt('minTermMonths', 3)));
+  MaxTerm := Max(1, Integer(Input.GetInt('maxTermMonths', 12)));
+  FeePct := Max(0.0, Input.GetFloat('processingFeePct', 1));
+  ReqCm := Max(0, Min(4, Integer(Input.GetInt('requiredCoMakers', 1))));
+  CbuRatio := Max(0.0, Min(1.0, Input.GetFloat('minShareCapitalRatio', 0.2)));
+  BoardAbove := Max(0.0, Input.GetFloat('boardApprovalAbove', 40000));
+  if Input.GetBool('isAppliance', False) then IsApp := 1 else IsApp := 0;
+  if Input.GetBool('active', True) then IsAct := 1 else IsAct := 0;
+
+  if NameStr = '' then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Loan product name is required.')]));
+  if MinAmt > MaxAmt then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Min amount cannot exceed max amount.')]));
+  if MinTerm > MaxTerm then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Min term cannot exceed max term.')]));
+
+  if Id > 0 then
+  begin
+    DbExec(
+      'UPDATE loan_configs SET code=?, name=?, description=?, interest_rate_annual=?, interest_method=?, min_amount=?, max_amount=?, min_term_months=?, max_term_months=?, processing_fee_pct=?, required_co_makers=?, min_share_capital_ratio=?, board_approval_above=?, is_appliance=?, active=? WHERE id=?',
+      [LynStr(CodeStr), LynStr(NameStr), LynStr(DescStr), LynFloat(Rate), LynStr(MethodStr), LynFloat(MinAmt), LynFloat(MaxAmt), LynInt(MinTerm), LynInt(MaxTerm), LynFloat(FeePct), LynInt(ReqCm), LynFloat(CbuRatio), LynFloat(BoardAbove), LynInt(IsApp), LynInt(IsAct), LynInt(Id)]
+    );
+    CoopAddAudit(Actor.GetStr('name'), 'LOAN_CONFIG_UPDATE', CodeStr, 'Updated ' + NameStr + ' (' + FloatToStr(Rate) + '% ' + MethodStr + ')');
+  end
+  else
+  begin
+    DbExec(
+      'INSERT INTO loan_configs (code, name, description, interest_rate_annual, interest_method, min_amount, max_amount, min_term_months, max_term_months, processing_fee_pct, required_co_makers, min_share_capital_ratio, board_approval_above, is_appliance, active) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      [LynStr(CodeStr), LynStr(NameStr), LynStr(DescStr), LynFloat(Rate), LynStr(MethodStr), LynFloat(MinAmt), LynFloat(MaxAmt), LynInt(MinTerm), LynInt(MaxTerm), LynFloat(FeePct), LynInt(ReqCm), LynFloat(CbuRatio), LynFloat(BoardAbove), LynInt(IsApp), LynInt(IsAct)]
+    );
+    CoopAddAudit(Actor.GetStr('name'), 'LOAN_CONFIG_CREATE', CodeStr, 'Created loan product ' + NameStr);
+  end;
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopApplyForLoan(MemberId: Int64; const Input: TLynVal): TLynVal;
+var
+  M, CfgRow, Cfg, ProdRow, AppProd, Quote, RawCm, CleanCm, CmMem: TLynVal;
+  Principal, DownPmt, ReqCbu, CashPrice, SharePerCm: Double;
+  TermMonths, I: Integer;
+  ConfigId, AppProdId, OrderId, LoanId, CmId: Int64;
+  LoanNum, InitStatus, PurposeStr, DelivStatus: AnsiString;
+  IsAppInt: Integer;
+  Already: Boolean;
+  J: SizeInt;
+begin
+  M := CoopGetMemberById(MemberId);
+  if M.IsNull or (M.GetStr('status') <> 'active') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Only approved active members can apply for a loan.')]));
+
+  ConfigId := Input.GetInt('configId', 0);
+  CfgRow := DbOne('SELECT * FROM loan_configs WHERE id = ?', [LynInt(ConfigId)]);
+  if CfgRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Selected loan product is unavailable.')]));
+  Cfg := CoopRowToLoanConfig(CfgRow);
+  if not Cfg.GetBool('active') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Selected loan product is unavailable.')]));
+
+  Principal := CoopRound2(Input.GetFloat('principal', 0));
+  TermMonths := Integer(Round(Input.GetFloat('termMonths', 12)));
+  DownPmt := CoopRound2(Max(0.0, Input.GetFloat('downPayment', 0)));
+
+  CleanCm := LynArr;
+  RawCm := Input.Get('coMakerIds', LynArr);
+  if RawCm.Kind = lvArr then
+    for I := 0 to RawCm.Len - 1 do
+    begin
+      CmId := RawCm.At[I].AsInt(0);
+      if (CmId > 0) and (CmId <> MemberId) then
+      begin
+        Already := False;
+        for J := 0 to CleanCm.Len - 1 do
+          if CleanCm.At[J].AsInt(0) = CmId then Already := True;
+        if not Already then CleanCm.Push(LynInt(CmId));
+      end;
+    end;
+
+  if (Principal < Cfg.GetFloat('minAmount')) or (Principal > Cfg.GetFloat('maxAmount')) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Amount must be between ₱' + formatMoney(Cfg['minAmount']) + ' and ₱' + formatMoney(Cfg['maxAmount']) + '.')]));
+  if (TermMonths < Cfg.GetInt('minTermMonths')) or (TermMonths > Cfg.GetInt('maxTermMonths')) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Term must be between ' + IntToStr(Cfg.GetInt('minTermMonths')) + ' and ' + IntToStr(Cfg.GetInt('maxTermMonths')) + ' months.')]));
+  ReqCbu := CoopRound2(Principal * Cfg.GetFloat('minShareCapitalRatio'));
+  if M.GetFloat('shareCapital') < ReqCbu then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Minimum Share Capital required is ₱' + formatMoney(LynFloat(ReqCbu)) + ' (' + IntToStr(Round(Cfg.GetFloat('minShareCapitalRatio') * 100)) + '% of loan).')]));
+  if CleanCm.Len < Cfg.GetInt('requiredCoMakers') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('This loan requires at least ' + IntToStr(Cfg.GetInt('requiredCoMakers')) + ' co-maker(s).')]));
+
+  AppProd := LynNull;
+  CashPrice := 0;
+  AppProdId := Input.GetInt('applianceProductId', 0);
+  if AppProdId > 0 then
+  begin
+    ProdRow := DbOne('SELECT * FROM store_products WHERE id = ?', [LynInt(AppProdId)]);
+    AppProd := CoopRowToProduct(ProdRow);
+    if AppProd.IsNull or (not AppProd.GetBool('applianceEligible')) then
+      Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Selected appliance is not eligible.')]));
+    if AppProd.GetInt('stock') < 1 then
+      Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Selected appliance is currently out of stock.')]));
+    CashPrice := AppProd.GetFloat('memberPrice');
+  end;
+
+  Quote := CoopComputeQuote(Cfg, Principal, TermMonths, DownPmt);
+  LoanId := DbScalar('SELECT COALESCE(MAX(id), 0) + 1 FROM loans').AsInt(1);
+  LoanNum := 'LN-2026-' + CoopPadNum(LoanId, 4);
+  if (Cfg.GetInt('requiredCoMakers') > 0) and (CleanCm.Len > 0) then InitStatus := 'awaiting_comakers'
+  else InitStatus := 'pending_staff';
+
+  PurposeStr := Trim(Input.GetStr('purpose'));
+  if PurposeStr = '' then
+  begin
+    if not AppProd.IsNull then PurposeStr := 'Appliance Loan: ' + AppProd.GetStr('name')
+    else PurposeStr := Cfg.GetStr('name');
+  end;
+  if Cfg.GetBool('isAppliance') or (not AppProd.IsNull) then IsAppInt := 1 else IsAppInt := 0;
+  if not AppProd.IsNull then DelivStatus := 'pending_approval' else DelivStatus := '';
+  OrderId := Input.GetInt('orderId', 0);
+
+  DbExec(
+    'INSERT INTO loans (loan_number, member_id, member_name, config_id, config_code, config_name, is_appliance, appliance_product_id, appliance_name, order_id, cash_price, down_payment, principal, term_months, interest_rate_annual, interest_method, processing_fee, net_proceeds, monthly_payment, total_interest, total_payable, remaining_balance, purpose, status, delivery_status, board_votes_json, schedule_json, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,''[]'',''[]'',?)',
+    [
+      LynStr(LoanNum), LynInt(MemberId), LynStr(M.GetStr('name')), LynInt(ConfigId), LynStr(Cfg.GetStr('code')), LynStr(Cfg.GetStr('name')),
+      LynInt(IsAppInt), LynIfVal(not AppProd.IsNull, LynInt(AppProdId), LynNull), LynIfVal(not AppProd.IsNull, LynStr(AppProd.GetStr('name')), LynNull),
+      LynIfVal(OrderId > 0, LynInt(OrderId), LynNull), LynFloat(CashPrice), LynFloat(DownPmt),
+      LynFloat(Quote.GetFloat('principal')), LynInt(Quote.GetInt('termMonths')), LynFloat(Quote.GetFloat('interestRateAnnual')), LynStr(Quote.GetStr('interestMethod')),
+      LynFloat(Quote.GetFloat('processingFee')), LynFloat(Quote.GetFloat('netProceeds')), LynFloat(Quote.GetFloat('monthlyPayment')),
+      LynFloat(Quote.GetFloat('totalInterest')), LynFloat(Quote.GetFloat('totalPayable')), LynFloat(Quote.GetFloat('totalPayable')),
+      LynStr(PurposeStr), LynStr(InitStatus), LynIfVal(DelivStatus <> '', LynStr(DelivStatus), LynNull), LynStr(CoopNowIso)
+    ]
+  );
+  LoanId := LynDbInstance.LastInsertId;
+
+  if CleanCm.Len > 0 then
+  begin
+    SharePerCm := CoopRound2(Quote.GetFloat('principal') / CleanCm.Len);
+    for I := 0 to CleanCm.Len - 1 do
+    begin
+      CmId := CleanCm.At[I].AsInt(0);
+      CmMem := CoopGetMemberById(CmId);
+      if (not CmMem.IsNull) and (CmMem.GetStr('status') = 'active') then
+        DbExec(
+          'INSERT INTO co_maker_requests (loan_id, loan_number, borrower_id, borrower_name, co_maker_id, co_maker_name, guaranteed_amount, status) VALUES (?,?,?,?,?,?,?,''pending'')',
+          [LynInt(LoanId), LynStr(LoanNum), LynInt(MemberId), LynStr(M.GetStr('name')), LynInt(CmId), LynStr(CmMem.GetStr('name')), LynFloat(SharePerCm)]
+        );
+    end;
+  end;
+
+  CoopAddAudit(M.GetStr('name'), 'LOAN_APPLY', LoanNum, 'Applied for ₱' + formatMoney(Quote['principal']) + ' (' + Cfg.GetStr('name') + ')');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('loanId'), LynInt(LoanId), LynStr('loanNumber'), LynStr(LoanNum)]);
+end;
+
+procedure CoopCancelLoanOrder(const Loan: TLynVal);
+var
+  Oid: Int64;
+begin
+  Oid := Loan.GetInt('orderId', 0);
+  if Oid > 0 then
+    DbExec('UPDATE store_orders SET status = ''cancelled'' WHERE id = ?', [LynInt(Oid)]);
+end;
+
+function CoopRespondCoMaker(MemberId, RequestId: Int64; const Decision, Note: AnsiString): TLynVal;
+var
+  ReqRow, Req, LoanRow, Loan: TLynVal;
+  NewStatus, CleanNote: AnsiString;
+  NotAccepted: Int64;
+begin
+  ReqRow := DbOne('SELECT * FROM co_maker_requests WHERE id = ? AND co_maker_id = ?', [LynInt(RequestId), LynInt(MemberId)]);
+  if ReqRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Co-maker request not found.')]));
+  Req := CoopRowToCoMaker(ReqRow);
+  if Req.GetStr('status') <> 'pending' then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Already responded.')]));
+
+  LoanRow := DbOne('SELECT * FROM loans WHERE id = ?', [LynInt(Req.GetInt('loanId'))]);
+  if LoanRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Loan not found.')]));
+  Loan := CoopRowToLoan(LoanRow);
+
+  if Decision = 'accept' then NewStatus := 'accepted' else NewStatus := 'declined';
+  CleanNote := Trim(Note);
+  DbExec(
+    'UPDATE co_maker_requests SET status = ?, note = ?, responded_at = ? WHERE id = ?',
+    [LynStr(NewStatus), LynIfVal(CleanNote <> '', LynStr(CleanNote), LynNull), LynStr(CoopNowIso), LynInt(RequestId)]
+  );
+
+  if NewStatus = 'declined' then
+  begin
+    DbExec('UPDATE loans SET status = ''rejected'', rejection_reason = ? WHERE id = ?', [LynStr('Co-maker ' + Req.GetStr('coMakerName') + ' declined.'), LynInt(Loan.GetInt('id'))]);
+    CoopCancelLoanOrder(Loan);
+  end
+  else
+  begin
+    NotAccepted := DbScalar('SELECT COUNT(*) FROM co_maker_requests WHERE loan_id = ? AND status <> ''accepted''', [LynInt(Loan.GetInt('id'))]).AsInt(0);
+    if NotAccepted = 0 then
+      DbExec('UPDATE loans SET status = ''pending_staff'' WHERE id = ?', [LynInt(Loan.GetInt('id'))]);
+  end;
+
+  CoopAddAudit(Req.GetStr('coMakerName'), 'COMAKER_RESPONSE', Loan.GetStr('loanNumber'), NewStatus + ' co-maker guarantee');
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopReviewLoanStaff(ActorId, LoanId: Int64; const Decision, Note: AnsiString): TLynVal;
+var
+  Actor, LoanRow, Loan, CfgRow: TLynVal;
+  Threshold: Double;
+  Reason: AnsiString;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Staff authorization required.')]));
+  LoanRow := DbOne('SELECT * FROM loans WHERE id = ?', [LynInt(LoanId)]);
+  if LoanRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Loan not found.')]));
+  Loan := CoopRowToLoan(LoanRow);
+  if Loan.GetStr('status') <> 'pending_staff' then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Loan is not awaiting staff review.')]));
+
+  if Decision <> 'approve' then
+  begin
+    Reason := Trim(Note);
+    if Reason = '' then Reason := 'Declined by ' + Actor.GetStr('name');
+    DbExec('UPDATE loans SET status = ''rejected'', staff_reviewed_by = ?, rejection_reason = ? WHERE id = ?', [LynStr(Actor.GetStr('name')), LynStr(Reason), LynInt(LoanId)]);
+    CoopCancelLoanOrder(Loan);
+    CoopAddAudit(Actor.GetStr('name'), 'LOAN_STAFF_REJECT', Loan.GetStr('loanNumber'), Reason);
+    Exit(LynObj([LynStr('ok'), LynBool(True)]));
+  end;
+
+  CfgRow := DbOne('SELECT board_approval_above FROM loan_configs WHERE id = ?', [LynInt(Loan.GetInt('configId'))]);
+  if CfgRow.IsNull then Threshold := 50000.0 else Threshold := CfgRow.GetFloat('board_approval_above', 50000.0);
+
+  if Loan.GetFloat('principal') >= Threshold then
+  begin
+    DbExec('UPDATE loans SET status = ''pending_board'', staff_reviewed_by = ? WHERE id = ?', [LynStr(Actor.GetStr('name')), LynInt(LoanId)]);
+    CoopAddAudit(Actor.GetStr('name'), 'LOAN_END_TO_BOARD', Loan.GetStr('loanNumber'), 'Endorsed to Board (>= ₱' + formatMoney(LynFloat(Threshold)) + ')');
+  end
+  else
+  begin
+    DbExec('UPDATE loans SET status = ''approved'', staff_reviewed_by = ? WHERE id = ?', [LynStr(Actor.GetStr('name')), LynInt(LoanId)]);
+    CoopAddAudit(Actor.GetStr('name'), 'LOAN_STAFF_APPROVE', Loan.GetStr('loanNumber'), 'Approved by staff, ready for disbursement');
+  end;
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopReviewLoanBoard(ActorId, LoanId: Int64; const Vote, Note: AnsiString): TLynVal;
+var
+  Actor, LoanRow, Loan, Votes, VObj: TLynVal;
+  VoteVal, NewStatus, RejReason: AnsiString;
+  I: SizeInt;
+  Found: Boolean;
+  Approvals, Rejections, DirectorsCnt, Quorum: Int64;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or (not Actor.GetBool('isDirector')) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Board of Directors authorization required.')]));
+  LoanRow := DbOne('SELECT * FROM loans WHERE id = ?', [LynInt(LoanId)]);
+  if LoanRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Loan not found.')]));
+  Loan := CoopRowToLoan(LoanRow);
+  if Loan.GetStr('status') <> 'pending_board' then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Loan is not awaiting Board decision.')]));
+
+  if Vote = 'approve' then VoteVal := 'approve' else VoteVal := 'reject';
+  Votes := Loan['boardVotes'];
+  if Votes.Kind <> lvArr then Votes := LynArr;
+  Found := False;
+  for I := 0 to Votes.Len - 1 do
+  begin
+    VObj := Votes.At[I];
+    if VObj.GetInt('memberId') = ActorId then
+    begin
+      VObj['vote'] := LynStr(VoteVal);
+      VObj['note'] := LynStr(Trim(Note));
+      VObj['votedAt'] := LynStr(CoopNowIso);
+      Votes.At[I] := VObj;
+      Found := True;
+      Break;
+    end;
+  end;
+  if not Found then
+    Votes.Push(LynObj([
+      LynStr('memberId'), LynInt(ActorId),
+      LynStr('memberName'), LynStr(Actor.GetStr('name')),
+      LynStr('vote'), LynStr(VoteVal),
+      LynStr('note'), LynStr(Trim(Note)),
+      LynStr('votedAt'), LynStr(CoopNowIso)
+    ]));
+
+  Approvals := 0;
+  Rejections := 0;
+  for I := 0 to Votes.Len - 1 do
+  begin
+    if Votes.At[I].GetStr('vote') = 'approve' then Inc(Approvals)
+    else if Votes.At[I].GetStr('vote') = 'reject' then Inc(Rejections);
+  end;
+  DirectorsCnt := DbScalar('SELECT COUNT(*) FROM members WHERE is_director = 1 AND status = ''active''').AsInt(3);
+  Quorum := Max(2, Ceil(DirectorsCnt / 2.0));
+  NewStatus := 'pending_board';
+  RejReason := '';
+
+  if Approvals >= Quorum then
+  begin
+    NewStatus := 'approved';
+    CoopAddAudit(Actor.GetStr('name'), 'LOAN_BOARD_APPROVE', Loan.GetStr('loanNumber'), 'Board quorum reached (' + IntToStr(Approvals) + '/' + IntToStr(DirectorsCnt) + ')');
+  end
+  else if Rejections >= Quorum then
+  begin
+    NewStatus := 'rejected';
+    RejReason := 'Rejected by Board vote (' + IntToStr(Rejections) + ' against).';
+    CoopCancelLoanOrder(Loan);
+    CoopAddAudit(Actor.GetStr('name'), 'LOAN_BOARD_REJECT', Loan.GetStr('loanNumber'), RejReason);
+  end
+  else
+    CoopAddAudit(Actor.GetStr('name'), 'LOAN_BOARD_VOTE', Loan.GetStr('loanNumber'), 'Recorded ' + VoteVal + ' vote');
+
+  DbExec('UPDATE loans SET status = ?, board_votes_json = ?, rejection_reason = ? WHERE id = ?',
+    [LynStr(NewStatus), LynStr(Votes.ToJson), LynIfVal(RejReason <> '', LynStr(RejReason), LynNull), LynInt(LoanId)]);
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopDisburseLoan(ActorId, LoanId: Int64): TLynVal;
+var
+  Actor, LoanRow, Loan, Borrower, Quote, Sched, T, OrdRow: TLynVal;
+  NewSav: Double;
+  ProdId, OrdId: Int64;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Staff authorization required to disburse.')]));
+  LoanRow := DbOne('SELECT * FROM loans WHERE id = ?', [LynInt(LoanId)]);
+  if LoanRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Loan not found.')]));
+  Loan := CoopRowToLoan(LoanRow);
+  if Loan.GetStr('status') <> 'approved' then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Loan must be approved before disbursement.')]));
+
+  Borrower := CoopGetMemberById(Loan.GetInt('memberId'));
+  if Borrower.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Borrower not found.')]));
+
+  Quote := LynObj([
+    LynStr('principal'), LynFloat(Loan.GetFloat('principal')),
+    LynStr('termMonths'), LynInt(Loan.GetInt('termMonths')),
+    LynStr('interestRateAnnual'), LynFloat(Loan.GetFloat('interestRateAnnual')),
+    LynStr('interestMethod'), LynStr(Loan.GetStr('interestMethod')),
+    LynStr('totalInterest'), LynFloat(Loan.GetFloat('totalInterest')),
+    LynStr('monthlyPayment'), LynFloat(Loan.GetFloat('monthlyPayment'))
+  ]);
+  Sched := CoopBuildSchedule(Quote, CoopTodayStr);
+
+  T := CoopGetTreasury;
+  T['feesEarned'] := LynFloat(CoopRound2(T.GetFloat('feesEarned') + Loan.GetFloat('processingFee')));
+
+  ProdId := Loan.GetInt('applianceProductId', 0);
+  OrdId := Loan.GetInt('orderId', 0);
+  if Loan.GetBool('isAppliance') and (ProdId > 0) then
+  begin
+    DbExec('UPDATE loans SET status = ''active'', disbursed_at = ?, schedule_json = ?, delivery_status = ''approved_for_release'' WHERE id = ?',
+      [LynStr(CoopNowIso), LynStr(Sched.ToJson), LynInt(LoanId)]);
+    if OrdId <= 0 then
+    begin
+      DbExec('UPDATE store_products SET stock = MAX(0, stock - 1) WHERE id = ?', [LynInt(ProdId)]);
+      T['storeRevenue'] := LynFloat(CoopRound2(T.GetFloat('storeRevenue') + Loan.GetFloat('cashPrice')));
+    end
+    else
+    begin
+      OrdRow := DbOne('SELECT total_amount FROM store_orders WHERE id = ?', [LynInt(OrdId)]);
+      DbExec('UPDATE store_orders SET status = ''ready_for_release'' WHERE id = ?', [LynInt(OrdId)]);
+      if not OrdRow.IsNull then
+        T['storeRevenue'] := LynFloat(CoopRound2(T.GetFloat('storeRevenue') + OrdRow.GetFloat('total_amount')));
+    end;
+    if Loan.GetFloat('downPayment') > 0 then
+      T['cashOnHand'] := LynFloat(CoopRound2(T.GetFloat('cashOnHand') + Loan.GetFloat('downPayment')));
+    CoopAddSavingsTxn(Borrower.GetInt('id'), Borrower.GetStr('name'), 'regular_savings', 'appliance_release', 0, Borrower.GetFloat('regularSavings'), Loan.GetStr('loanNumber'), 'Appliance loan released: ' + Loan.GetStr('applianceName'));
+  end
+  else
+  begin
+    DbExec('UPDATE loans SET status = ''active'', disbursed_at = ?, schedule_json = ? WHERE id = ?',
+      [LynStr(CoopNowIso), LynStr(Sched.ToJson), LynInt(LoanId)]);
+    NewSav := CoopRound2(Borrower.GetFloat('regularSavings') + Loan.GetFloat('netProceeds'));
+    DbExec('UPDATE members SET regular_savings = ? WHERE id = ?', [LynFloat(NewSav), LynInt(Borrower.GetInt('id'))]);
+    T['cashOnHand'] := LynFloat(CoopRound2(T.GetFloat('cashOnHand') - Loan.GetFloat('netProceeds')));
+    CoopAddSavingsTxn(Borrower.GetInt('id'), Borrower.GetStr('name'), 'regular_savings', 'loan_disbursement', Loan.GetFloat('netProceeds'), NewSav, Loan.GetStr('loanNumber'), 'Net loan proceeds (fee ₱' + formatMoney(Loan['processingFee']) + ')');
+  end;
+
+  CoopSaveTreasury(T);
+  CoopAddAudit(Actor.GetStr('name'), 'LOAN_DISBURSE', Loan.GetStr('loanNumber'), 'Disbursed ₱' + formatMoney(Loan['principal']) + ' to ' + Borrower.GetStr('name'));
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopRepayLoanInstallment(ActorId, LoanId: Int64; const PaymentSource: AnsiString): TLynVal;
+var
+  Actor, LoanRow, Loan, Borrower, Sched, RowObj, T: TLynVal;
+  I, NextIdx: SizeInt;
+  InstTotal, InstInt, NewSav, NewRem: Double;
+  InstNo: Int64;
+  AllPaid: Boolean;
+  NewStatus: AnsiString;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  LoanRow := DbOne('SELECT * FROM loans WHERE id = ?', [LynInt(LoanId)]);
+  if Actor.IsNull or LoanRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Loan not found.')]));
+  Loan := CoopRowToLoan(LoanRow);
+  if Loan.GetStr('status') <> 'active' then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Loan is not active.')]));
+  if (Actor.GetInt('id') <> Loan.GetInt('memberId')) and (not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector')) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Not authorized to pay this loan.')]));
+  if (PaymentSource <> 'savings') and ((not CoopIsOffice(Actor)) or (Actor.GetInt('id') = Loan.GetInt('memberId'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Cash is received by staff at the counter. From here you can pay from your savings.')]));
+
+  Sched := Loan['schedule'];
+  NextIdx := -1;
+  for I := 0 to Sched.Len - 1 do
+    if not Sched.At[I].GetBool('paid', False) then
+    begin
+      NextIdx := I;
+      Break;
+    end;
+  if NextIdx < 0 then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('All installments are already paid.')]));
+
+  Borrower := CoopGetMemberById(Loan.GetInt('memberId'));
+  if Borrower.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Borrower not found.')]));
+
+  RowObj := Sched.At[NextIdx];
+  InstTotal := RowObj.GetFloat('total');
+  InstInt := RowObj.GetFloat('interest');
+  InstNo := RowObj.GetInt('installment');
+  T := CoopGetTreasury;
+
+  if PaymentSource = 'savings' then
+  begin
+    if Borrower.GetFloat('regularSavings') < InstTotal then
+      Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Insufficient Regular Savings (need ₱' + formatMoney(LynFloat(InstTotal)) + ').')]));
+    NewSav := CoopRound2(Borrower.GetFloat('regularSavings') - InstTotal);
+    DbExec('UPDATE members SET regular_savings = ?, reward_points = reward_points + 15 WHERE id = ?', [LynFloat(NewSav), LynInt(Borrower.GetInt('id'))]);
+    CoopAddSavingsTxn(Borrower.GetInt('id'), Borrower.GetStr('name'), 'regular_savings', 'loan_repayment', -InstTotal, NewSav, Loan.GetStr('loanNumber'), 'Installment #' + IntToStr(InstNo) + ' from savings');
+  end
+  else
+  begin
+    T['cashOnHand'] := LynFloat(CoopRound2(T.GetFloat('cashOnHand') + InstTotal));
+    DbExec('UPDATE members SET reward_points = reward_points + 15 WHERE id = ?', [LynInt(Borrower.GetInt('id'))]);
+    CoopAddSavingsTxn(Borrower.GetInt('id'), Borrower.GetStr('name'), 'regular_savings', 'loan_repayment', 0, Borrower.GetFloat('regularSavings'), Loan.GetStr('loanNumber'), 'Installment #' + IntToStr(InstNo) + ' cash payment (₱' + formatMoney(LynFloat(InstTotal)) + ')');
+  end;
+
+  RowObj['paid'] := LynBool(True);
+  RowObj['paidAt'] := LynStr(CoopNowIso);
+  Sched.At[NextIdx] := RowObj;
+
+  AllPaid := True;
+  for I := 0 to Sched.Len - 1 do
+    if not Sched.At[I].GetBool('paid', False) then AllPaid := False;
+
+  NewRem := Max(0.0, CoopRound2(Loan.GetFloat('remainingBalance') - InstTotal));
+  NewStatus := 'active';
+  if AllPaid then
+  begin
+    NewRem := 0.0;
+    NewStatus := 'paid';
+  end;
+
+  T['interestEarned'] := LynFloat(CoopRound2(T.GetFloat('interestEarned') + InstInt));
+  CoopSaveTreasury(T);
+  DbExec('UPDATE loans SET remaining_balance = ?, status = ?, schedule_json = ? WHERE id = ?',
+    [LynFloat(NewRem), LynStr(NewStatus), LynStr(Sched.ToJson), LynInt(LoanId)]);
+  CoopAddAudit(Actor.GetStr('name'), 'LOAN_REPAYMENT', Loan.GetStr('loanNumber'), 'Paid installment #' + IntToStr(InstNo) + ' (₱' + formatMoney(LynFloat(InstTotal)) + ')');
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopMarkApplianceDelivered(ActorId, LoanId: Int64): TLynVal;
+var
+  Actor, LoanRow, Loan: TLynVal;
+  OrdId: Int64;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Staff authorization required.')]));
+  LoanRow := DbOne('SELECT * FROM loans WHERE id = ?', [LynInt(LoanId)]);
+  if LoanRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Appliance loan not found.')]));
+  Loan := CoopRowToLoan(LoanRow);
+  if not Loan.GetBool('isAppliance') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Appliance loan not found.')]));
+
+  DbExec('UPDATE loans SET delivery_status = ''delivered'' WHERE id = ?', [LynInt(LoanId)]);
+  OrdId := Loan.GetInt('orderId', 0);
+  if OrdId > 0 then
+    DbExec('UPDATE store_orders SET status = ''completed'' WHERE id = ?', [LynInt(OrdId)]);
+  CoopAddAudit(Actor.GetStr('name'), 'APPLIANCE_DELIVERED', Loan.GetStr('loanNumber'), 'Released & delivered ' + Loan.GetStr('applianceName'));
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+// --- Online Store ---
+
+function CoopGetStoreData(MemberId: Int64): TLynVal;
+var
+  M, Rows, Prods, Orders, AllOrders, AppCfgRow, AppCfg, Peers, R: TLynVal;
+  I: SizeInt;
+begin
+  M := CoopGetMemberById(MemberId);
+  Rows := DbQuery('SELECT * FROM store_products ORDER BY id ASC');
+  Prods := LynArr;
+  for I := 0 to Rows.Len - 1 do Prods.Push(CoopRowToProduct(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM store_orders WHERE member_id = ? ORDER BY id DESC', [LynInt(MemberId)]);
+  Orders := LynArr;
+  for I := 0 to Rows.Len - 1 do Orders.Push(CoopRowToOrder(Rows.At[I]));
+
+  AllOrders := LynArr;
+  if (not M.IsNull) and (M.GetBool('isEmployee') or M.GetBool('isDirector')) then
+  begin
+    Rows := DbQuery('SELECT * FROM store_orders ORDER BY id DESC');
+    for I := 0 to Rows.Len - 1 do AllOrders.Push(CoopRowToOrder(Rows.At[I]));
+  end;
+
+  AppCfgRow := DbOne('SELECT * FROM loan_configs WHERE is_appliance = 1 AND active = 1 ORDER BY id ASC LIMIT 1');
+  if AppCfgRow.IsNull then AppCfgRow := DbOne('SELECT * FROM loan_configs ORDER BY id ASC LIMIT 1');
+  AppCfg := CoopRowToLoanConfig(AppCfgRow);
+
+  Rows := DbQuery('SELECT id, name, member_code FROM members WHERE status = ''active'' AND id <> ? ORDER BY id ASC', [LynInt(MemberId)]);
+  Peers := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    R := Rows.At[I];
+    Peers.Push(LynObj([LynStr('id'), LynInt(R.GetInt('id')), LynStr('name'), LynStr(R.GetStr('name')), LynStr('memberCode'), LynStr(R.GetStr('member_code'))]));
+  end;
+
+  Result := LynObj([
+    LynStr('member'), M,
+    LynStr('products'), Prods,
+    LynStr('orders'), Orders,
+    LynStr('allOrders'), AllOrders,
+    LynStr('applianceConfig'), AppCfg,
+    LynStr('peers'), Peers
+  ]);
+end;
+
+function CoopPlaceStoreOrder(MemberId: Int64; const Input: TLynVal): TLynVal;
+var
+  M, ReqItems, Resolved, Item, ProdRow, Prod, AppCfgRow, LoanIn, LoanRes, T: TLynVal;
+  I: SizeInt;
+  ProdId, Qty, OrderId, NextOrdId: Int64;
+  Sub, TotalAmt, DownPmt, Financed, NewSav: Double;
+  PayMethod, FulType, DelAddr, OrderNum: AnsiString;
+  PtsAdd: Int64;
+begin
+  M := CoopGetMemberById(MemberId);
+  if M.IsNull or (M.GetStr('status') <> 'active') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Active member account required.')]));
+
+  ReqItems := Input.Get('items', LynArr);
+  if (ReqItems.Kind <> lvArr) or (ReqItems.Len = 0) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Your cart is empty.')]));
+
+  Resolved := LynArr;
+  TotalAmt := 0.0;
+  for I := 0 to ReqItems.Len - 1 do
+  begin
+    Item := ReqItems.At[I];
+    ProdId := Item.GetInt('productId', 0);
+    Qty := Max(1, Item.GetInt('qty', 1));
+    ProdRow := DbOne('SELECT * FROM store_products WHERE id = ?', [LynInt(ProdId)]);
+    if ProdRow.IsNull then
+      Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Product not found.')]));
+    Prod := CoopRowToProduct(ProdRow);
+    if Prod.GetInt('stock') < Qty then
+      Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Insufficient stock for ' + Prod.GetStr('name') + '.')]));
+    Sub := CoopRound2(Prod.GetFloat('memberPrice') * Qty);
+    Resolved.Push(LynObj([
+      LynStr('productId'), LynInt(ProdId),
+      LynStr('name'), LynStr(Prod.GetStr('name')),
+      LynStr('qty'), LynInt(Qty),
+      LynStr('unitPrice'), LynFloat(Prod.GetFloat('memberPrice')),
+      LynStr('subtotal'), LynFloat(Sub),
+      LynStr('applianceEligible'), LynBool(Prod.GetBool('applianceEligible'))
+    ]));
+    TotalAmt := CoopRound2(TotalAmt + Sub);
+  end;
+
+  PayMethod := Input.GetStr('paymentMethod', 'cash_pickup');
+  FulType := Input.GetStr('fulfillmentType', 'pickup');
+  DelAddr := Trim(Input.GetStr('deliveryAddress'));
+  if DelAddr = '' then DelAddr := M.GetStr('address');
+
+  if (PayMethod = 'savings_deduct') and (M.GetFloat('regularSavings') < TotalAmt) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Insufficient Regular Savings (need ₱' + formatMoney(LynFloat(TotalAmt)) + ').')]));
+
+  NextOrdId := DbScalar('SELECT COALESCE(MAX(id), 0) + 1 FROM store_orders').AsInt(1);
+  OrderNum := 'ORD-2026-' + CoopPadNum(NextOrdId, 3);
+
+  if PayMethod = 'appliance_loan' then
+  begin
+    if (Resolved.Len <> 1) or (Resolved.At[0].GetInt('qty') <> 1) or (not Resolved.At[0].GetBool('applianceEligible')) then
+      Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Appliance Loan checkout applies to 1 eligible appliance item per order.')]));
+    AppCfgRow := DbOne('SELECT * FROM loan_configs WHERE is_appliance = 1 AND active = 1 ORDER BY id ASC LIMIT 1');
+    if AppCfgRow.IsNull then
+      Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Appliance Loan product is currently inactive.')]));
+
+    DownPmt := Max(0.0, CoopRound2(Input.GetFloat('downPayment', 0)));
+    Financed := CoopRound2(TotalAmt - DownPmt);
+    LoanIn := LynObj([
+      LynStr('configId'), LynInt(AppCfgRow.GetInt('id')),
+      LynStr('principal'), LynFloat(Financed),
+      LynStr('termMonths'), LynInt(Max(1, Input.GetInt('loanTermMonths', 12))),
+      LynStr('downPayment'), LynFloat(DownPmt),
+      LynStr('coMakerIds'), Input.Get('coMakerIds', LynArr),
+      LynStr('applianceProductId'), LynInt(Resolved.At[0].GetInt('productId')),
+      LynStr('orderId'), LynInt(NextOrdId),
+      LynStr('purpose'), LynStr('Store Appliance Checkout (' + OrderNum + ')')
+    ]);
+    LoanRes := CoopApplyForLoan(MemberId, LoanIn);
+    if not LoanRes.GetBool('ok') then Exit(LoanRes);
+
+    DbExec('UPDATE store_products SET stock = MAX(0, stock - 1) WHERE id = ?', [LynInt(Resolved.At[0].GetInt('productId'))]);
+    DbExec(
+      'INSERT INTO store_orders (order_number, member_id, member_name, items_json, total_amount, payment_method, fulfillment_type, delivery_address, status, loan_id, created_at) VALUES (?,?,?,?,?,?,?,?,''awaiting_loan_approval'',?,?)',
+      [LynStr(OrderNum), LynInt(MemberId), LynStr(M.GetStr('name')), LynStr(Resolved.ToJson), LynFloat(TotalAmt), LynStr('appliance_loan'), LynStr(FulType), LynStr(DelAddr), LynInt(LoanRes.GetInt('loanId')), LynStr(CoopNowIso)]
+    );
+    OrderId := LynDbInstance.LastInsertId;
+    DbExec('UPDATE loans SET order_id = ? WHERE id = ?', [LynInt(OrderId), LynInt(LoanRes.GetInt('loanId'))]);
+    Exit(LynObj([LynStr('ok'), LynBool(True), LynStr('orderNumber'), LynStr(OrderNum), LynStr('loanNumber'), LynStr(LoanRes.GetStr('loanNumber'))]));
+  end;
+
+  for I := 0 to Resolved.Len - 1 do
+    DbExec('UPDATE store_products SET stock = MAX(0, stock - ?) WHERE id = ?', [LynInt(Resolved.At[I].GetInt('qty')), LynInt(Resolved.At[I].GetInt('productId'))]);
+
+  if PayMethod = 'savings_deduct' then
+  begin
+    NewSav := CoopRound2(M.GetFloat('regularSavings') - TotalAmt);
+    PtsAdd := Trunc(TotalAmt / 100.0);
+    DbExec('UPDATE members SET regular_savings = ?, reward_points = reward_points + ? WHERE id = ?', [LynFloat(NewSav), LynInt(PtsAdd), LynInt(MemberId)]);
+    T := CoopGetTreasury;
+    T['storeRevenue'] := LynFloat(CoopRound2(T.GetFloat('storeRevenue') + TotalAmt));
+    CoopSaveTreasury(T);
+    CoopAddSavingsTxn(MemberId, M.GetStr('name'), 'regular_savings', 'store_purchase', -TotalAmt, NewSav, OrderNum, 'Coop Mart order (' + IntToStr(Resolved.Len) + ' item/s)');
+  end;
+
+  DbExec(
+    'INSERT INTO store_orders (order_number, member_id, member_name, items_json, total_amount, payment_method, fulfillment_type, delivery_address, status, loan_id, created_at) VALUES (?,?,?,?,?,?,?,?,''pending_fulfillment'',NULL,?)',
+    [LynStr(OrderNum), LynInt(MemberId), LynStr(M.GetStr('name')), LynStr(Resolved.ToJson), LynFloat(TotalAmt), LynStr(PayMethod), LynStr(FulType), LynStr(DelAddr), LynStr(CoopNowIso)]
+  );
+  CoopAddAudit(M.GetStr('name'), 'STORE_ORDER', OrderNum, 'Placed ₱' + formatMoney(LynFloat(TotalAmt)) + ' order (' + PayMethod + ')');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('orderNumber'), LynStr(OrderNum)]);
+end;
+
+function CoopUpdateOrderStatus(ActorId, OrderId: Int64; const Status: AnsiString): TLynVal;
+var
+  Actor, OrdRow, Ord, T: TLynVal;
+  PtsAdd: Int64;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Store clerk or staff authorization required.')]));
+  OrdRow := DbOne('SELECT * FROM store_orders WHERE id = ?', [LynInt(OrderId)]);
+  if OrdRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Order not found.')]));
+  Ord := CoopRowToOrder(OrdRow);
+
+  DbExec('UPDATE store_orders SET status = ? WHERE id = ?', [LynStr(Status), LynInt(OrderId)]);
+  if (Status = 'completed') and (Ord.GetStr('paymentMethod') = 'cash_pickup') then
+  begin
+    T := CoopGetTreasury;
+    T['cashOnHand'] := LynFloat(CoopRound2(T.GetFloat('cashOnHand') + Ord.GetFloat('totalAmount')));
+    T['storeRevenue'] := LynFloat(CoopRound2(T.GetFloat('storeRevenue') + Ord.GetFloat('totalAmount')));
+    CoopSaveTreasury(T);
+    PtsAdd := Trunc(Ord.GetFloat('totalAmount') / 100.0);
+    DbExec('UPDATE members SET reward_points = reward_points + ? WHERE id = ?', [LynInt(PtsAdd), LynInt(Ord.GetInt('memberId'))]);
+  end;
+  CoopAddAudit(Actor.GetStr('name'), 'STORE_ORDER_UPDATE', Ord.GetStr('orderNumber'), 'Updated status to ' + Status);
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopSaveStoreProduct(ActorId: Int64; const Input: TLynVal): TLynVal;
+var
+  Actor: TLynVal;
+  Id: Int64;
+  SkuStr, NameStr, CatStr, DescStr: AnsiString;
+  Retail, MemberP: Double;
+  StockQty, Warranty, AppElig: Integer;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Staff authorization required.')]));
+  Id := Input.GetInt('id', 0);
+  SkuStr := UpperCase(Trim(Input.GetStr('sku', 'SKU-NEW')));
+  if SkuStr = '' then SkuStr := 'SKU-' + CoopRefSuffix;
+  NameStr := Trim(Input.GetStr('name'));
+  CatStr := Trim(Input.GetStr('category', 'Groceries'));
+  if CatStr = '' then CatStr := 'Groceries';
+  Retail := CoopRound2(Max(0.0, Input.GetFloat('retailPrice', 0)));
+  MemberP := CoopRound2(Max(0.0, Input.GetFloat('memberPrice', 0)));
+  StockQty := Max(0, Integer(Input.GetInt('stock', 0)));
+  Warranty := Max(0, Integer(Input.GetInt('warrantyMonths', 0)));
+  if Input.GetBool('applianceEligible', False) then AppElig := 1 else AppElig := 0;
+  DescStr := Trim(Input.GetStr('description'));
+
+  if (NameStr = '') or (MemberP <= 0) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Product name and valid member price are required.')]));
+
+  if Id > 0 then
+    DbExec(
+      'UPDATE store_products SET sku=?, name=?, category=?, retail_price=?, member_price=?, stock=?, appliance_eligible=?, warranty_months=?, description=? WHERE id=?',
+      [LynStr(SkuStr), LynStr(NameStr), LynStr(CatStr), LynFloat(Retail), LynFloat(MemberP), LynInt(StockQty), LynInt(AppElig), LynInt(Warranty), LynStr(DescStr), LynInt(Id)]
+    )
+  else
+    DbExec(
+      'INSERT INTO store_products (sku, name, category, retail_price, member_price, stock, appliance_eligible, warranty_months, description) VALUES (?,?,?,?,?,?,?,?,?)',
+      [LynStr(SkuStr), LynStr(NameStr), LynStr(CatStr), LynFloat(Retail), LynFloat(MemberP), LynInt(StockQty), LynInt(AppElig), LynInt(Warranty), LynStr(DescStr)]
+    );
+  CoopAddAudit(Actor.GetStr('name'), 'STORE_PRODUCT_SAVE', SkuStr, 'Saved product ' + NameStr + ' (stock: ' + IntToStr(StockQty) + ')');
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+// --- Approvals, Employees & Board ---
+
+function CoopGetApprovalsData(ActorId: Int64): TLynVal;
+var
+  Actor, Rows, PendingMem, StaffQ, BoardQ, WaitCm, PcQ, AllCm: TLynVal;
+  I: SizeInt;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if not CoopIsOffice(Actor) then Exit(LynNull);
+
+  Rows := DbQuery('SELECT * FROM members WHERE status = ''pending'' ORDER BY id ASC');
+  PendingMem := LynArr;
+  for I := 0 to Rows.Len - 1 do PendingMem.Push(CoopRowToMember(Rows.At[I], False));
+
+  Rows := DbQuery('SELECT * FROM loans WHERE status IN (''pending_staff'', ''approved'') ORDER BY id DESC');
+  StaffQ := LynArr;
+  for I := 0 to Rows.Len - 1 do StaffQ.Push(CoopRowToLoan(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM loans WHERE status = ''pending_board'' ORDER BY id DESC');
+  BoardQ := LynArr;
+  for I := 0 to Rows.Len - 1 do BoardQ.Push(CoopRowToLoan(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM loans WHERE status = ''awaiting_comakers'' ORDER BY id DESC');
+  WaitCm := LynArr;
+  for I := 0 to Rows.Len - 1 do WaitCm.Push(CoopRowToLoan(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM petty_cash_vouchers WHERE status IN (''requested'', ''approved'') ORDER BY id DESC');
+  PcQ := LynArr;
+  for I := 0 to Rows.Len - 1 do PcQ.Push(CoopRowToVoucher(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM co_maker_requests ORDER BY id DESC');
+  AllCm := LynArr;
+  for I := 0 to Rows.Len - 1 do AllCm.Push(CoopRowToCoMaker(Rows.At[I]));
+
+  Result := LynObj([
+    LynStr('actor'), Actor,
+    LynStr('pendingMembers'), PendingMem,
+    LynStr('staffLoanQueue'), StaffQ,
+    LynStr('boardLoanQueue'), BoardQ,
+    LynStr('awaitingCoMakerLoans'), WaitCm,
+    LynStr('pettyCashQueue'), PcQ,
+    LynStr('coMakerRequests'), AllCm
+  ]);
+end;
+
+function CoopApproveMemberSignup(ActorId, TargetMemberId: Int64; const Decision: AnsiString): TLynVal;
+var
+  Actor, Target, T: TLynVal;
+  Pledge: Double;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Staff or Board authorization required.')]));
+  Target := CoopGetMemberById(TargetMemberId);
+  if Target.IsNull or (Target.GetStr('status') <> 'pending') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Pending member not found.')]));
+
+  if Decision = 'approve' then
+  begin
+    Pledge := CoopRound2(Target.GetFloat('pledgedShareCapital'));
+    DbExec('UPDATE members SET status = ''active'', approved_by = ?, approved_at = ?, share_capital = ? WHERE id = ?',
+      [LynStr(Actor.GetStr('name')), LynStr(CoopNowIso), LynFloat(Pledge), LynInt(TargetMemberId)]);
+    if Pledge > 0 then
+    begin
+      T := CoopGetTreasury;
+      T['cashOnHand'] := LynFloat(CoopRound2(T.GetFloat('cashOnHand') + Pledge));
+      CoopSaveTreasury(T);
+      CoopAddSavingsTxn(TargetMemberId, Target.GetStr('name'), 'share_capital', 'deposit', Pledge, Pledge, 'CBU-OPEN', 'Initial Share Capital on approval');
+    end;
+    CoopAddAudit(Actor.GetStr('name'), 'MEMBER_APPROVE', Target.GetStr('memberCode'), 'Approved membership for ' + Target.GetStr('name'));
+  end
+  else
+  begin
+    DbExec('UPDATE members SET status = ''rejected'', approved_by = ?, approved_at = ? WHERE id = ?',
+      [LynStr(Actor.GetStr('name')), LynStr(CoopNowIso), LynInt(TargetMemberId)]);
+    CoopAddAudit(Actor.GetStr('name'), 'MEMBER_REJECT', Target.GetStr('memberCode'), 'Rejected membership for ' + Target.GetStr('name'));
+  end;
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopGetEmployeesPortalData(ActorId: Int64): TLynVal;
+var
+  Actor, Rows, Emps, AllMem, Cfgs, Prods, Audits: TLynVal;
+  I: SizeInt;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if not CoopIsOffice(Actor) then Exit(LynNull);
+
+  Rows := DbQuery('SELECT * FROM members WHERE is_employee = 1 ORDER BY id ASC');
+  Emps := LynArr;
+  for I := 0 to Rows.Len - 1 do begin
+    Emps.Push(CoopRowToMember(Rows.At[I], False));
+    if not CoopMaySeePay(Actor) then Emps.At[I]['monthlySalary'] := LynNull;
+  end;
+
+  Rows := DbQuery('SELECT * FROM members WHERE status = ''active'' ORDER BY id ASC');
+  AllMem := LynArr;
+  for I := 0 to Rows.Len - 1 do begin
+    AllMem.Push(CoopRowToMember(Rows.At[I], False));
+    if not CoopMaySeePay(Actor) then AllMem.At[I]['monthlySalary'] := LynNull;
+  end;
+
+  Rows := DbQuery('SELECT * FROM loan_configs ORDER BY id ASC');
+  Cfgs := LynArr;
+  for I := 0 to Rows.Len - 1 do Cfgs.Push(CoopRowToLoanConfig(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM store_products ORDER BY id ASC');
+  Prods := LynArr;
+  for I := 0 to Rows.Len - 1 do Prods.Push(CoopRowToProduct(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 25');
+  Audits := LynArr;
+  for I := 0 to Rows.Len - 1 do Audits.Push(CoopRowToAudit(Rows.At[I]));
+
+  Result := LynObj([
+    LynStr('actor'), Actor,
+    LynStr('employees'), Emps,
+    LynStr('allMembers'), AllMem,
+    LynStr('loanConfigs'), Cfgs,
+    LynStr('storeProducts'), Prods,
+    LynStr('auditLogs'), Audits
+  ]);
+end;
+
+function CoopUpdateMemberRoles(ActorId, TargetMemberId: Int64; const Roles: TLynVal): TLynVal;
+var
+  Actor, Target: TLynVal;
+  IsEmp, IsDir: Integer;
+  StaffRoleStr, BoardRoleStr: AnsiString;
+  Salary: Double;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isDirector')) and (Actor.GetStr('staffRole') <> 'manager')) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Board Director or Coop Manager authorization required.')]));
+  Target := CoopGetMemberById(TargetMemberId);
+  if Target.IsNull or (Target.GetStr('status') <> 'active') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Active member not found.')]));
+
+  if Roles.GetBool('isEmployee', False) then
+  begin
+    IsEmp := 1;
+    StaffRoleStr := Roles.GetStr('staffRole', 'teller');
+    if StaffRoleStr = '' then StaffRoleStr := 'teller';
+    Salary := Max(0.0, CoopRound2(Roles.GetFloat('monthlySalary', 25000)));
+  end
+  else
+  begin
+    IsEmp := 0;
+    StaffRoleStr := 'none';
+    Salary := 0.0;
+  end;
+
+  if Roles.GetBool('isDirector', False) then
+  begin
+    IsDir := 1;
+    BoardRoleStr := Roles.GetStr('boardRole', 'director');
+    if (BoardRoleStr = '') or (BoardRoleStr = 'none') then BoardRoleStr := 'director';
+  end
+  else
+  begin
+    IsDir := 0;
+    BoardRoleStr := 'none';
+  end;
+
+  DbExec('UPDATE members SET is_employee=?, staff_role=?, monthly_salary=?, is_director=?, board_role=? WHERE id=?',
+    [LynInt(IsEmp), LynStr(StaffRoleStr), LynFloat(Salary), LynInt(IsDir), LynStr(BoardRoleStr), LynInt(TargetMemberId)]);
+  CoopAddAudit(Actor.GetStr('name'), 'ROLE_UPDATE', Target.GetStr('memberCode'), 'Updated staff/board role for ' + Target.GetStr('name'));
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopGetBoardData(ActorId: Int64): TLynVal;
+var
+  Actor, Rows, Dirs, Ress, BoardLoans, Cfgs, L: TLynVal;
+  I: SizeInt;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if not CoopIsOffice(Actor) then Exit(LynNull);
+  Rows := DbQuery('SELECT * FROM members WHERE is_director = 1 ORDER BY id ASC');
+  Dirs := LynArr;
+  for I := 0 to Rows.Len - 1 do Dirs.Push(CoopRowToDirectory(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM board_resolutions ORDER BY id DESC');
+  Ress := LynArr;
+  for I := 0 to Rows.Len - 1 do Ress.Push(CoopRowToResolution(Rows.At[I]));
+
+  Rows := DbQuery('SELECT * FROM loans ORDER BY id DESC');
+  BoardLoans := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    L := CoopRowToLoan(Rows.At[I]);
+    if (L.GetStr('status') = 'pending_board') or (L['boardVotes'].Len > 0) then
+      BoardLoans.Push(L);
+  end;
+
+  Rows := DbQuery('SELECT * FROM loan_configs ORDER BY id ASC');
+  Cfgs := LynArr;
+  for I := 0 to Rows.Len - 1 do Cfgs.Push(CoopRowToLoanConfig(Rows.At[I]));
+
+  Result := LynObj([
+    LynStr('actor'), Actor,
+    LynStr('directors'), Dirs,
+    LynStr('resolutions'), Ress,
+    LynStr('boardLoans'), BoardLoans,
+    LynStr('loanConfigs'), Cfgs,
+    LynStr('balanceSheet'), CoopGetCoopBalanceSheet
+  ]);
+end;
+
+function CoopCreateBoardResolution(ActorId: Int64; const Input: TLynVal): TLynVal;
+var
+  Actor, InitVotes: TLynVal;
+  TitleStr, CatStr, SumStr, CodeStr: AnsiString;
+  NextId: Int64;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or (not Actor.GetBool('isDirector')) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Only Board Directors can file resolutions.')]));
+  TitleStr := Trim(Input.GetStr('title'));
+  SumStr := Trim(Input.GetStr('summary'));
+  CatStr := Trim(Input.GetStr('category', 'Policy'));
+  if CatStr = '' then CatStr := 'Policy';
+  if (TitleStr = '') or (SumStr = '') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Title and summary are required.')]));
+
+  NextId := DbScalar('SELECT COALESCE(MAX(id), 0) + 1 FROM board_resolutions').AsInt(1);
+  CodeStr := 'RES-2026-' + CoopPadNum(NextId, 2);
+  InitVotes := LynArr([
+    LynObj([
+      LynStr('memberId'), LynInt(ActorId),
+      LynStr('memberName'), LynStr(Actor.GetStr('name')),
+      LynStr('vote'), LynStr('approve'),
+      LynStr('remark'), LynStr('Proponent'),
+      LynStr('votedAt'), LynStr(CoopNowIso)
+    ])
+  ]);
+  DbExec('INSERT INTO board_resolutions (code, title, category, summary, proposed_by, status, votes_json, created_at) VALUES (?,?,?,?,?,''open'',?,?)',
+    [LynStr(CodeStr), LynStr(TitleStr), LynStr(CatStr), LynStr(SumStr), LynStr(Actor.GetStr('name')), LynStr(InitVotes.ToJson), LynStr(CoopNowIso)]);
+  CoopAddAudit(Actor.GetStr('name'), 'BOARD_RESOLUTION_NEW', CodeStr, TitleStr);
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopVoteBoardResolution(ActorId, ResolutionId: Int64; const Vote, Remark: AnsiString): TLynVal;
+var
+  Actor, ResRow, ResObj, Votes, VObj: TLynVal;
+  VStr, NewStatus: AnsiString;
+  I: SizeInt;
+  Found: Boolean;
+  DirectorsCnt, Quorum, Approvals, Rejections: Int64;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or (not Actor.GetBool('isDirector')) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Only Board Directors can vote.')]));
+  ResRow := DbOne('SELECT * FROM board_resolutions WHERE id = ?', [LynInt(ResolutionId)]);
+  if ResRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Resolution not found.')]));
+  ResObj := CoopRowToResolution(ResRow);
+  if ResObj.GetStr('status') <> 'open' then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Resolution voting is closed.')]));
+
+  if (Vote = 'approve') or (Vote = 'reject') then VStr := Vote else VStr := 'abstain';
+  Votes := ResObj['votes'];
+  if Votes.Kind <> lvArr then Votes := LynArr;
+  Found := False;
+  for I := 0 to Votes.Len - 1 do
+  begin
+    VObj := Votes.At[I];
+    if VObj.GetInt('memberId') = ActorId then
+    begin
+      VObj['vote'] := LynStr(VStr);
+      VObj['remark'] := LynStr(Trim(Remark));
+      VObj['votedAt'] := LynStr(CoopNowIso);
+      Votes.At[I] := VObj;
+      Found := True;
+      Break;
+    end;
+  end;
+  if not Found then
+    Votes.Push(LynObj([
+      LynStr('memberId'), LynInt(ActorId),
+      LynStr('memberName'), LynStr(Actor.GetStr('name')),
+      LynStr('vote'), LynStr(VStr),
+      LynStr('remark'), LynStr(Trim(Remark)),
+      LynStr('votedAt'), LynStr(CoopNowIso)
+    ]));
+
+  Approvals := 0;
+  Rejections := 0;
+  for I := 0 to Votes.Len - 1 do
+  begin
+    if Votes.At[I].GetStr('vote') = 'approve' then Inc(Approvals)
+    else if Votes.At[I].GetStr('vote') = 'reject' then Inc(Rejections);
+  end;
+  DirectorsCnt := DbScalar('SELECT COUNT(*) FROM members WHERE is_director = 1 AND status = ''active''').AsInt(3);
+  Quorum := Max(2, Ceil(DirectorsCnt / 2.0));
+  NewStatus := 'open';
+  if Approvals >= Quorum then NewStatus := 'passed'
+  else if Rejections >= Quorum then NewStatus := 'rejected';
+
+  DbExec('UPDATE board_resolutions SET status = ?, votes_json = ? WHERE id = ?', [LynStr(NewStatus), LynStr(Votes.ToJson), LynInt(ResolutionId)]);
+  CoopAddAudit(Actor.GetStr('name'), 'BOARD_VOTE', ResObj.GetStr('code'), 'Voted ' + VStr + ' (status: ' + NewStatus + ')');
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+// --- Petty Cash ---
+
+function CoopGetPettyCashData(ActorId: Int64): TLynVal;
+var
+  Actor, Meta, Rows, Vouchers, Reps: TLynVal;
+  I: SizeInt;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if not CoopIsOffice(Actor) then Exit(LynNull);
+  Meta := CoopGetPettyMeta;
+  Rows := DbQuery('SELECT * FROM petty_cash_vouchers ORDER BY id DESC');
+  Vouchers := LynArr;
+  for I := 0 to Rows.Len - 1 do Vouchers.Push(CoopRowToVoucher(Rows.At[I]));
+  Rows := DbQuery('SELECT * FROM petty_cash_replenishments ORDER BY id DESC');
+  Reps := LynArr;
+  for I := 0 to Rows.Len - 1 do Reps.Push(CoopRowToReplenishment(Rows.At[I]));
+  Meta['vouchers'] := Vouchers;
+  Meta['replenishments'] := Reps;
+  Result := LynObj([LynStr('actor'), Actor, LynStr('pettyCash'), Meta]);
+end;
+
+function CoopCreatePettyCashVoucher(ActorId: Int64; const Input: TLynVal): TLynVal;
+var
+  Actor, Meta: TLynVal;
+  Amt: Double;
+  PayeeStr, CatStr, PurpStr, RefStr, VNo, NowStr: AnsiString;
+  NextId: Int64;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Staff or Board authorization required.')]));
+  Meta := CoopGetPettyMeta;
+  Amt := CoopRound2(Input.GetFloat('amount', 0));
+  if (Amt <= 0) or (Amt > Meta.GetFloat('fundLimit', 25000)) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Amount must be between ₱1 and ₱' + formatMoney(Meta['fundLimit']) + '.')]));
+
+  PayeeStr := Trim(Input.GetStr('payee'));
+  CatStr := Trim(Input.GetStr('category', 'Operations'));
+  if CatStr = '' then CatStr := 'Operations';
+  PurpStr := Trim(Input.GetStr('purpose'));
+  RefStr := Trim(Input.GetStr('receiptRef'));
+  if RefStr = '' then RefStr := 'PENDING';
+  NextId := DbScalar('SELECT COALESCE(MAX(id), 0) + 1 FROM petty_cash_vouchers').AsInt(1);
+  VNo := 'PCV-2026-' + CoopPadNum(NextId + 10, 3);
+  NowStr := CoopNowIso;
+
+  DbExec(
+    'INSERT INTO petty_cash_vouchers (voucher_no, requested_by_id, requested_by_name, payee, category, purpose, amount, actual_spent, receipt_ref, status, approved_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,NULL,?,''requested'',NULL,?,?)',
+    [LynStr(VNo), LynInt(ActorId), LynStr(Actor.GetStr('name')), LynStr(PayeeStr), LynStr(CatStr), LynStr(PurpStr), LynFloat(Amt), LynStr(RefStr), LynStr(NowStr), LynStr(NowStr)]
+  );
+  CoopAddAudit(Actor.GetStr('name'), 'PETTY_CASH_REQUEST', VNo, 'Requested ₱' + formatMoney(LynFloat(Amt)) + ' for ' + PayeeStr);
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopActionPettyCashVoucher(ActorId, VoucherId: Int64; const Action: AnsiString; ActualSpent: Double; const ReceiptRef: AnsiString): TLynVal;
+var
+  Actor, VRow, V, Meta: TLynVal;
+  CurStatus, NewStatus, FinalRef: AnsiString;
+  Actual, ChangeRet: Double;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Staff or Board authorization required.')]));
+  VRow := DbOne('SELECT * FROM petty_cash_vouchers WHERE id = ?', [LynInt(VoucherId)]);
+  if VRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Voucher not found.')]));
+  V := CoopRowToVoucher(VRow);
+  CurStatus := V.GetStr('status');
+  Meta := CoopGetPettyMeta;
+
+  if (Action = 'approve') and (CurStatus = 'requested') then
+  begin
+    NewStatus := 'approved';
+    DbExec('UPDATE petty_cash_vouchers SET status = ''approved'', approved_by = ?, updated_at = ? WHERE id = ?', [LynStr(Actor.GetStr('name')), LynStr(CoopNowIso), LynInt(VoucherId)]);
+  end
+  else if (Action = 'reject') and ((CurStatus = 'requested') or (CurStatus = 'approved')) then
+  begin
+    NewStatus := 'rejected';
+    DbExec('UPDATE petty_cash_vouchers SET status = ''rejected'', approved_by = ?, updated_at = ? WHERE id = ?', [LynStr(Actor.GetStr('name')), LynStr(CoopNowIso), LynInt(VoucherId)]);
+  end
+  else if (Action = 'disburse') and (CurStatus = 'approved') then
+  begin
+    if Meta.GetFloat('balance') < V.GetFloat('amount') then
+      Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Insufficient petty cash fund balance. Replenish first.')]));
+    Meta['balance'] := LynFloat(CoopRound2(Meta.GetFloat('balance') - V.GetFloat('amount')));
+    CoopSavePettyMeta(Meta);
+    NewStatus := 'disbursed';
+    DbExec('UPDATE petty_cash_vouchers SET status = ''disbursed'', updated_at = ? WHERE id = ?', [LynStr(CoopNowIso), LynInt(VoucherId)]);
+  end
+  else if (Action = 'liquidate') and (CurStatus = 'disbursed') then
+  begin
+    Actual := CoopRound2(ActualSpent);
+    if (Actual < 0) or (Actual > V.GetFloat('amount')) then
+      Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Actual spent must be between ₱0 and voucher amount.')]));
+    ChangeRet := CoopRound2(V.GetFloat('amount') - Actual);
+    Meta['balance'] := LynFloat(CoopRound2(Meta.GetFloat('balance') + ChangeRet));
+    CoopSavePettyMeta(Meta);
+    FinalRef := Trim(ReceiptRef);
+    if FinalRef = '' then FinalRef := V.GetStr('receiptRef');
+    NewStatus := 'liquidated';
+    DbExec('UPDATE petty_cash_vouchers SET status = ''liquidated'', actual_spent = ?, receipt_ref = ?, updated_at = ? WHERE id = ?',
+      [LynFloat(Actual), LynStr(FinalRef), LynStr(CoopNowIso), LynInt(VoucherId)]);
+  end
+  else
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Invalid transition (' + Action + ') from ' + CurStatus + '.')]));
+
+  CoopAddAudit(Actor.GetStr('name'), 'PETTY_CASH_' + UpperCase(Action), V.GetStr('voucherNo'), 'Voucher ' + NewStatus);
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopReplenishPettyCash(ActorId: Int64; Amount: Double; const Note: AnsiString): TLynVal;
+var
+  Actor, Meta, T: TLynVal;
+  Amt: Double;
+  CleanNote: AnsiString;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Authorization required.')]));
+  Amt := CoopRound2(Amount);
+  if Amt <= 0 then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Invalid replenishment amount.')]));
+  Meta := CoopGetPettyMeta;
+  if Meta.GetFloat('balance') + Amt > Meta.GetFloat('fundLimit') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Cannot exceed fund limit of ₱' + formatMoney(Meta['fundLimit']) + '.')]));
+
+  Meta['balance'] := LynFloat(CoopRound2(Meta.GetFloat('balance') + Amt));
+  CoopSavePettyMeta(Meta);
+  T := CoopGetTreasury;
+  T['cashOnHand'] := LynFloat(CoopRound2(T.GetFloat('cashOnHand') - Amt));
+  CoopSaveTreasury(T);
+
+  CleanNote := Trim(Note);
+  if CleanNote = '' then CleanNote := 'Petty cash replenishment';
+  DbExec('INSERT INTO petty_cash_replenishments (amount, by_name, note, created_at) VALUES (?,?,?,?)',
+    [LynFloat(Amt), LynStr(Actor.GetStr('name')), LynStr(CleanNote), LynStr(CoopNowIso)]);
+  CoopAddAudit(Actor.GetStr('name'), 'PETTY_CASH_REPLENISH', 'PETTY-FUND', 'Replenished ₱' + formatMoney(LynFloat(Amt)));
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+// --- Raffles ---
+
+function CoopGetRafflesData(MemberId: Int64): TLynVal;
+var
+  Actor, Rows, Rafs, ActiveMem, R: TLynVal;
+  I: SizeInt;
+begin
+  Actor := CoopGetMemberById(MemberId);
+  Rows := DbQuery('SELECT * FROM raffles ORDER BY id DESC');
+  Rafs := LynArr;
+  for I := 0 to Rows.Len - 1 do Rafs.Push(CoopRowToRaffle(Rows.At[I]));
+
+  Rows := DbQuery('SELECT id, name, member_code FROM members WHERE status = ''active'' ORDER BY id ASC');
+  ActiveMem := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    R := Rows.At[I];
+    ActiveMem.Push(LynObj([LynStr('id'), LynInt(R.GetInt('id')), LynStr('name'), LynStr(R.GetStr('name')), LynStr('memberCode'), LynStr(R.GetStr('member_code'))]));
+  end;
+
+  Result := LynObj([LynStr('actor'), Actor, LynStr('raffles'), Rafs, LynStr('activeMembers'), ActiveMem]);
+end;
+
+function CoopCreateRaffleCampaign(ActorId: Int64; const Input: TLynVal): TLynVal;
+var
+  Actor, Prizes: TLynVal;
+  TitleStr, DescStr, DateStr, PrizesRaw, Line, Tier: AnsiString;
+  Lines: TStringArray;
+  I, Idx: Integer;
+  NewId: Int64;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Staff or Board authorization required.')]));
+  TitleStr := Trim(Input.GetStr('title'));
+  PrizesRaw := StringReplace(Input.GetStr('prizesText'), #13, '', [rfReplaceAll]);
+  Lines := SplitString(PrizesRaw, #10);
+  Prizes := LynArr;
+  Idx := 0;
+  for I := 0 to High(Lines) do
+  begin
+    Line := Trim(Lines[I]);
+    if Line = '' then Continue;
+    if Idx = 0 then Tier := 'Grand Prize'
+    else if Idx = 1 then Tier := '2nd Prize'
+    else if Idx = 2 then Tier := '3rd Prize'
+    else Tier := 'Consolation #' + IntToStr(Idx - 2);
+    Prizes.Push(LynObj([
+      LynStr('tier'), LynStr(Tier),
+      LynStr('prizeName'), LynStr(Line),
+      LynStr('winnerTicketNo'), LynNull,
+      LynStr('winnerMemberId'), LynNull,
+      LynStr('winnerName'), LynNull,
+      LynStr('drawnAt'), LynNull
+    ]));
+    Inc(Idx);
+  end;
+  if (TitleStr = '') or (Prizes.Len = 0) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Campaign title and at least one prize line are required.')]));
+
+  DescStr := Trim(Input.GetStr('description'));
+  if DescStr = '' then DescStr := 'Cooperative member appreciation raffle draw.';
+  DateStr := Trim(Input.GetStr('drawDate'));
+  if DateStr = '' then DateStr := CoopTodayStr;
+
+  DbExec('INSERT INTO raffles (title, description, draw_date, status, prizes_json) VALUES (?,?,?,''open'',?)',
+    [LynStr(TitleStr), LynStr(DescStr), LynStr(DateStr), LynStr(Prizes.ToJson)]);
+  NewId := LynDbInstance.LastInsertId;
+  CoopAddAudit(Actor.GetStr('name'), 'RAFFLE_CREATE', 'RAF-' + IntToStr(NewId), 'Created raffle: ' + TitleStr);
+  Result := LynObj([LynStr('ok'), LynBool(True)]);
+end;
+
+function CoopIssueRaffleTickets(ActorId, CampaignId, TargetMemberId: Int64; Qty: Integer; const Reason: AnsiString): TLynVal;
+var
+  Actor, CampRow, Target: TLynVal;
+  Cnt, I: Integer;
+  NextTid: Int64;
+  TNo, CleanReason: AnsiString;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Staff or Board authorization required.')]));
+  CampRow := DbOne('SELECT * FROM raffles WHERE id = ? AND status = ''open''', [LynInt(CampaignId)]);
+  if CampRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Open raffle campaign not found.')]));
+  Target := CoopGetMemberById(TargetMemberId);
+  if Target.IsNull or (Target.GetStr('status') <> 'active') then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Active target member not found.')]));
+
+  Cnt := Max(1, Min(25, Qty));
+  CleanReason := Trim(Reason);
+  if CleanReason = '' then CleanReason := 'Manual Issuance';
+  for I := 1 to Cnt do
+  begin
+    NextTid := DbScalar('SELECT COALESCE(MAX(id), 0) + 1 FROM raffle_tickets').AsInt(1);
+    TNo := 'R' + IntToStr(CampaignId) + '-' + CoopPadNum(NextTid + 10, 4);
+    DbExec('INSERT INTO raffle_tickets (raffle_id, ticket_no, member_id, member_name, reason, issued_at) VALUES (?,?,?,?,?,?)',
+      [LynInt(CampaignId), LynStr(TNo), LynInt(TargetMemberId), LynStr(Target.GetStr('name')), LynStr(CleanReason), LynStr(CoopNowIso)]);
+  end;
+  CoopAddAudit(Actor.GetStr('name'), 'RAFFLE_ISSUE', 'RAF-' + IntToStr(CampaignId), 'Issued ' + IntToStr(Cnt) + ' ticket(s) to ' + Target.GetStr('name'));
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('issued'), LynInt(Cnt)]);
+end;
+
+function CoopBulkIssueSavingsTickets(ActorId, CampaignId: Int64; AmountPerTicket: Double): TLynVal;
+var
+  Actor, CampRow, Rows, M: TLynVal;
+  Divisor: Double;
+  I: SizeInt;
+  J, Eligible, TotalIssued: Integer;
+  NextTid: Int64;
+  TNo: AnsiString;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Staff or Board authorization required.')]));
+  CampRow := DbOne('SELECT * FROM raffles WHERE id = ? AND status = ''open''', [LynInt(CampaignId)]);
+  if CampRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Open raffle campaign not found.')]));
+  Divisor := Max(1000.0, AmountPerTicket);
+  TotalIssued := 0;
+
+  Rows := DbQuery('SELECT * FROM members WHERE status = ''active'' ORDER BY id ASC');
+  for I := 0 to Rows.Len - 1 do
+  begin
+    M := CoopRowToMember(Rows.At[I], False);
+    Eligible := Min(10, Trunc((M.GetFloat('shareCapital') + M.GetFloat('regularSavings')) / Divisor));
+    for J := 1 to Eligible do
+    begin
+      NextTid := DbScalar('SELECT COALESCE(MAX(id), 0) + 1 FROM raffle_tickets').AsInt(1);
+      TNo := 'R' + IntToStr(CampaignId) + '-' + CoopPadNum(NextTid + 10, 4);
+      DbExec('INSERT INTO raffle_tickets (raffle_id, ticket_no, member_id, member_name, reason, issued_at) VALUES (?,?,?,?,?,?)',
+        [LynInt(CampaignId), LynStr(TNo), LynInt(M.GetInt('id')), LynStr(M.GetStr('name')), LynStr('Savings Tier (₱' + formatMoney(LynFloat(Divisor)) + '/ticket)'), LynStr(CoopNowIso)]);
+      Inc(TotalIssued);
+    end;
+  end;
+  CoopAddAudit(Actor.GetStr('name'), 'RAFFLE_BULK_ISSUE', 'RAF-' + IntToStr(CampaignId), 'Bulk-issued ' + IntToStr(TotalIssued) + ' tickets');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('totalIssued'), LynInt(TotalIssued)]);
+end;
+
+function CoopDrawRafflePrize(ActorId, CampaignId: Int64; PrizeIndex: Integer): TLynVal;
+var
+  Actor, CampRow, Camp, Prizes, Prize, Tickets, Pool, WinTix: TLynVal;
+  I, J: SizeInt;
+  WonAlready, AllDrawn: Boolean;
+  RandBytes: RawByteString;
+  RandNum: Cardinal;
+  WinIdx: SizeInt;
+  NewStatus: AnsiString;
+begin
+  Actor := CoopGetMemberById(ActorId);
+  if Actor.IsNull or ((not Actor.GetBool('isEmployee')) and (not Actor.GetBool('isDirector'))) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Staff or Board authorization required.')]));
+  CampRow := DbOne('SELECT * FROM raffles WHERE id = ?', [LynInt(CampaignId)]);
+  if CampRow.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Campaign not found.')]));
+  Camp := CoopRowToRaffle(CampRow);
+  Prizes := Camp['prizes'];
+  if (PrizeIndex < 0) or (PrizeIndex >= Prizes.Len) then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Prize not found.')]));
+  Prize := Prizes.At[PrizeIndex];
+  if Prize.GetStr('winnerTicketNo', '') <> '' then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('This prize has already been drawn.')]));
+
+  Tickets := Camp['tickets'];
+  if Tickets.Len = 0 then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('No raffle tickets in the drum yet.')]));
+
+  Pool := LynArr;
+  for I := 0 to Tickets.Len - 1 do
+  begin
+    WonAlready := False;
+    for J := 0 to Prizes.Len - 1 do
+      if (not Prizes.At[J]['winnerMemberId'].IsNull) and (Prizes.At[J].GetInt('winnerMemberId') = Tickets.At[I].GetInt('memberId')) then
+        WonAlready := True;
+    if not WonAlready then Pool.Push(Tickets.At[I]);
+  end;
+  if Pool.Len = 0 then Pool := Tickets;
+
+  RandBytes := LynRandomBytes(4);
+  RandNum := (Cardinal(Ord(RandBytes[1])) shl 24) or (Cardinal(Ord(RandBytes[2])) shl 16) or (Cardinal(Ord(RandBytes[3])) shl 8) or Cardinal(Ord(RandBytes[4]));
+  WinIdx := RandNum mod Cardinal(Pool.Len);
+  WinTix := Pool.At[WinIdx];
+
+  Prize['winnerTicketNo'] := LynStr(WinTix.GetStr('ticketNo'));
+  Prize['winnerMemberId'] := LynInt(WinTix.GetInt('memberId'));
+  Prize['winnerName'] := LynStr(WinTix.GetStr('memberName'));
+  Prize['drawnAt'] := LynStr(CoopNowIso);
+  Prizes.At[PrizeIndex] := Prize;
+
+  AllDrawn := True;
+  for I := 0 to Prizes.Len - 1 do
+    if Prizes.At[I].GetStr('winnerTicketNo', '') = '' then AllDrawn := False;
+  if AllDrawn then NewStatus := 'completed' else NewStatus := Camp.GetStr('status', 'open');
+
+  DbExec('UPDATE raffles SET prizes_json = ?, status = ? WHERE id = ?', [LynStr(Prizes.ToJson), LynStr(NewStatus), LynInt(CampaignId)]);
+  CoopAddAudit(Actor.GetStr('name'), 'RAFFLE_DRAW', WinTix.GetStr('ticketNo'), 'Drew ' + WinTix.GetStr('memberName') + ' for ' + Prize.GetStr('tier') + ': ' + Prize.GetStr('prizeName'));
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('winner'), Prize]);
+end;
+
+// --- Public API Summaries ---
+
+function CoopGetPublicSummary: TLynVal;
+begin
+  Result := LynObj([
+    LynStr('cooperative'), LynStr('BayaniCoop Multi-Purpose Cooperative'),
+    LynStr('activeMembers'), LynInt(DbScalar('SELECT COUNT(*) FROM members WHERE status = ''active''').AsInt(0)),
+    LynStr('loanProducts'), LynInt(DbScalar('SELECT COUNT(*) FROM loan_configs WHERE active = 1').AsInt(0)),
+    LynStr('storeProducts'), LynInt(DbScalar('SELECT COUNT(*) FROM store_products').AsInt(0)),
+    LynStr('openRaffles'), LynInt(DbScalar('SELECT COUNT(*) FROM raffles WHERE status = ''open''').AsInt(0)),
+    LynStr('balanceSheet'), CoopGetCoopBalanceSheet
+  ]);
+end;
+
+function CoopGetPublicMembers: TLynVal;
+var
+  Rows: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery('SELECT * FROM members ORDER BY id ASC');
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do Result.Push(CoopRowToDirectory(Rows.At[I]));
+end;
+
+function CoopGetPublicLoanConfigs: TLynVal;
+var
+  Rows: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery('SELECT * FROM loan_configs ORDER BY id ASC');
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do Result.Push(CoopRowToLoanConfig(Rows.At[I]));
+end;
+
+function CoopGetPublicStoreProducts: TLynVal;
+var
+  Rows: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery('SELECT * FROM store_products ORDER BY id ASC');
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do Result.Push(CoopRowToProduct(Rows.At[I]));
+end;
+
+function CoopGetPublicRaffles: TLynVal;
+var
+  Rows, R: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery('SELECT * FROM raffles ORDER BY id DESC');
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    R := CoopRowToRaffle(Rows.At[I]);
+    Result.Push(LynObj([
+      LynStr('id'), R['id'],
+      LynStr('title'), R['title'],
+      LynStr('drawDate'), R['drawDate'],
+      LynStr('status'), R['status'],
+      LynStr('ticketCount'), LynInt(R['tickets'].Len),
+      LynStr('prizes'), R['prizes']
+    ]));
+  end;
+end;
+
+// --- Auto-Discovered @Admin Console Panels ---
+
+// @Rpc
+// @Permission('admin.access')
+// @Admin(group='Members', type='table', title='Cooperative Members Directory', order='10')
+function adminCoopMembers: TLynVal;
+begin
+  Result := CoopGetPublicMembers;
+end;
+
+// @Rpc
+// @Permission('admin.access')
+// @Admin(group='Credit', type='table', title='Loan Applications & Portfolio', order='20')
+function adminCoopLoans: TLynVal;
+var
+  Rows: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery('SELECT * FROM loans ORDER BY id DESC');
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do Result.Push(CoopRowToLoan(Rows.At[I]));
+end;
+
+// @Rpc
+// @Permission('admin.access')
+// @Admin(group='Treasury', type='stats', title='Cooperative Treasury Balance Sheet', order='30')
+function adminCoopTreasury: TLynVal;
+begin
+  Result := CoopGetCoopBalanceSheet;
+end;
+
+// @Rpc
+// @Permission('admin.access')
+// @Admin(group='Governance', type='table', title='Cooperative Audit Trail', order='40')
+function adminCoopAuditLogs: TLynVal;
+var
+  Rows: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 50');
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do Result.Push(CoopRowToAudit(Rows.At[I]));
+end;

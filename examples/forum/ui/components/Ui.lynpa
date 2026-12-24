@@ -1,0 +1,481 @@
+// @Unit('forum_ui')
+uses forum_format;
+
+// @Component
+function Avatar(props: TLynVal): TLynNode;
+var
+  name, size, username, initText, styleStr, cls, href: AnsiString;
+  hue: Int64;
+begin
+  name := props.GetStr('name', '?');
+  hue := props.GetInt('hue', 200);
+  size := props.GetStr('size', 'md');
+  username := props.GetStr('username', '');
+  initText := InitialsStr(name);
+  styleStr := '--h: ' + IntToStr(hue);
+  cls := 'avatar avatar-' + size;
+  href := '/u/' + LowerCase(username);
+
+  if username <> '' then
+    Result := (
+      <a class="avatar-link" href={href} title={name}>
+        <span class={cls} style={styleStr} aria-hidden="true">{initText}</span>
+      </a>
+    )
+  else
+    Result := (
+      <span class={cls} style={styleStr} aria-hidden="true">{initText}</span>
+    );
+end;
+
+// @Component
+function UserLink(props: TLynVal): TLynNode;
+var
+  u: TLynVal;
+  showAvatar: Boolean;
+  size, href, cls, styleStr, initText, dname: AnsiString;
+begin
+  u := props['user'];
+  showAvatar := props.GetBool('avatar', True);
+  size := props.GetStr('size', 'sm');
+  href := '/u/' + LowerCase(u.GetStr('username'));
+  cls := 'avatar avatar-' + size;
+  styleStr := '--h: ' + IntToStr(u.GetInt('hue', 200));
+  dname := u.GetStr('name');
+  initText := InitialsStr(dname);
+
+  Result := (
+    <a class="user-link" href={href}>
+      {if showAvatar then <span class={cls} style={styleStr} aria-hidden="true">{initText}</span> else null}
+      <span class="user-link-name">{dname}</span>
+    </a>
+  );
+end;
+
+// @Component
+function RoleBadge(props: TLynVal): TLynNode;
+var
+  role: AnsiString;
+begin
+  role := props.GetStr('role');
+  if role = 'admin' then
+    Result := (<span class="role role-admin" title="Administrator">Admin</span>)
+  else if role = 'moderator' then
+    Result := (<span class="role role-mod" title="Moderator">Mod</span>)
+  else
+    Result := LynNodeEmpty;
+end;
+
+// @Component
+function TrustBadge(props: TLynVal): TLynNode;
+var
+  trust: Integer;
+  cls, titleStr, lbl: AnsiString;
+begin
+  trust := Integer(props.GetInt('trust', 0));
+  cls := 'trust trust-' + IntToStr(trust);
+  titleStr := 'Trust level ' + IntToStr(trust) + ': ' + TrustName(trust);
+  lbl := 'TL' + IntToStr(trust) + ' · ' + TrustName(trust);
+  Result := (<span class={cls} title={titleStr}>{lbl}</span>);
+end;
+
+// @Component
+function TagChip(props: TLynVal): TLynNode;
+var
+  name, href: AnsiString;
+  asLink: Boolean;
+begin
+  name := props.GetStr('name');
+  asLink := props.GetBool('link', True);
+  href := '/tag/' + LynUrlEncode(name);
+  if asLink then
+    Result := (<a class="tag" href={href}>#{name}</a>)
+  else
+    Result := (<span class="tag">#{name}</span>);
+end;
+
+// @Component
+function CategoryChip(props: TLynVal): TLynNode;
+var
+  cat: TLynVal;
+  href, styleStr, cname: AnsiString;
+begin
+  cat := props['category'];
+  href := '/c/' + cat.GetStr('slug');
+  styleStr := '--c: ' + cat.GetStr('color', '#4f46e5');
+  cname := cat.GetStr('name');
+  Result := (
+    <a class="cat-chip" href={href} style={styleStr}>
+      <span class="cat-dot" aria-hidden="true"></span>{cname}
+    </a>
+  );
+end;
+
+// @Component
+function When(props: TLynVal): TLynNode;
+var
+  ts: Int64;
+  prefix, dtIso, titleStr, lbl: AnsiString;
+begin
+  ts := props.GetInt('ts', 0);
+  prefix := props.GetStr('prefix', '');
+  dtIso := FormatIsoUtc(ts);
+  titleStr := FormatUtcTitle(ts);
+  lbl := prefix + WhenLabel(ts);
+  Result := (<time datetime={dtIso} title={titleStr}>{lbl}</time>);
+end;
+
+// @Component
+function Pagination(props: TLynVal): TLynNode;
+var
+  page, pages: Integer;
+  base, param, sep: AnsiString;
+  cand: array[0..6] of Integer;
+  win: array of Integer;
+  items: TLynVal;
+  i, j, tmp, prev, p: Integer;
+  exists: Boolean;
+  prevHref, nextHref: AnsiString;
+begin
+  page := Integer(props.GetInt('page', 1));
+  pages := Integer(props.GetInt('pages', 1));
+  base := props.GetStr('base', '/');
+  param := props.GetStr('param', 'page');
+  if pages <= 1 then Exit(LynNodeEmpty);
+
+  if Pos('?', base) > 0 then sep := '&' else sep := '?';
+  cand[0] := 1;
+  cand[1] := page - 2;
+  cand[2] := page - 1;
+  cand[3] := page;
+  cand[4] := page + 1;
+  cand[5] := page + 2;
+  cand[6] := pages;
+  win := nil;
+  for i := 0 to 6 do
+  begin
+    if (cand[i] < 1) or (cand[i] > pages) then Continue;
+    exists := False;
+    for j := 0 to High(win) do
+      if win[j] = cand[i] then begin exists := True; Break; end;
+    if not exists then
+    begin
+      j := Length(win);
+      SetLength(win, j + 1);
+      win[j] := cand[i];
+    end;
+  end;
+  for i := 0 to High(win) - 1 do
+    for j := i + 1 to High(win) do
+      if win[j] < win[i] then
+      begin
+        tmp := win[i]; win[i] := win[j]; win[j] := tmp;
+      end;
+
+  items := LynArr;
+  prev := 0;
+  for i := 0 to High(win) do
+  begin
+    p := win[i];
+    if p - prev > 1 then
+      items.Push(LynObj([LynStr('gap'), LynBool(True), LynStr('p'), LynInt(0), LynStr('href'), LynStr('')]));
+    items.Push(LynObj([LynStr('gap'), LynBool(False), LynStr('p'), LynInt(p), LynStr('href'), LynStr(base + sep + param + '=' + IntToStr(p))]));
+    prev := p;
+  end;
+
+  prevHref := base + sep + param + '=' + IntToStr(page - 1);
+  nextHref := base + sep + param + '=' + IntToStr(page + 1);
+
+  Result := (
+    <nav class="pagination" aria-label="Pages">
+      {if page > 1 then <a class="page-link" href={prevHref} rel="prev">← Prev</a> else <span class="page-link disabled">← Prev</span>}
+      {map(items, it =>
+        if it['gap'] then <span class="page-gap">…</span>
+        else if it['p'] = page then <span class="page-link current" aria-current="page">{it['p']}</span>
+        else <a class="page-link" href={it['href']}>{it['p']}</a>
+      )}
+      {if page < pages then <a class="page-link" href={nextHref} rel="next">Next →</a> else <span class="page-link disabled">Next →</span>}
+    </nav>
+  );
+end;
+
+// @Component
+function Stat(props: TLynVal): TLynNode;
+var
+  lbl, val, note: AnsiString;
+begin
+  lbl := props.GetStr('label');
+  val := props.GetStr('value');
+  note := props.GetStr('note', '');
+  Result := (
+    <div class="stat">
+      <div class="stat-value">{val}</div>
+      <div class="stat-label">{lbl}</div>
+      {(note <> '') ? (<div class="stat-note">{note}</div>) : null}
+    </div>
+  );
+end;
+
+// @Component
+function EmptyState(props: TLynVal): TLynNode;
+var
+  titleStr, textStr: AnsiString;
+  children: TLynVal;
+begin
+  titleStr := props.GetStr('title');
+  textStr := props.GetStr('text', '');
+  children := props.Get('children', LynNull);
+  Result := (
+    <div class="empty">
+      <div class="empty-title">{titleStr}</div>
+      {(textStr <> '') ? (<p>{textStr}</p>) : null}
+      {children}
+    </div>
+  );
+end;
+
+// @Component
+function Sparkline(props: TLynVal): TLynNode;
+var
+  vals: TLynVal;
+  w, h, n, pad, i: Integer;
+  minV, maxV, span, v: Int64;
+  x, y, lx, ly: Double;
+  pts, area, vb, ariaLbl, lbl, firstLbl, lastLbl: AnsiString;
+  FS: TFormatSettings;
+begin
+  vals := props['values'];
+  w := Integer(props.GetInt('width', 560));
+  h := Integer(props.GetInt('height', 120));
+  lbl := props.GetStr('label', '');
+  n := vals.Len;
+  if n < 2 then Exit(LynNodeEmpty);
+
+  FS := DefaultFormatSettings;
+  FS.DecimalSeparator := '.';
+
+  minV := vals.At[0].AsInt(0);
+  maxV := minV;
+  for i := 1 to n - 1 do
+  begin
+    v := vals.At[i].AsInt(0);
+    if v < minV then minV := v;
+    if v > maxV then maxV := v;
+  end;
+  span := maxV - minV;
+  if span < 1 then span := 1;
+  pad := 6;
+  pts := '';
+  lx := pad; ly := h - pad;
+  for i := 0 to n - 1 do
+  begin
+    v := vals.At[i].AsInt(0);
+    x := pad + i * (w - 2 * pad) / (n - 1);
+    y := h - pad - (v - minV) * (h - 2 * pad) / span;
+    if pts <> '' then pts := pts + ' ';
+    pts := pts + FormatFloat('0.0', x, FS) + ',' + FormatFloat('0.0', y, FS);
+    lx := x; ly := y;
+  end;
+  area := IntToStr(pad) + ',' + IntToStr(h - pad) + ' ' + pts + ' ' + IntToStr(w - pad) + ',' + IntToStr(h - pad);
+  vb := '0 0 ' + IntToStr(w) + ' ' + IntToStr(h);
+  firstLbl := ShortNum(vals.At[0].AsInt(0));
+  lastLbl := ShortNum(vals.At[n - 1].AsInt(0));
+  if lbl <> '' then ariaLbl := lbl else ariaLbl := 'From ' + firstLbl + ' to ' + lastLbl;
+
+  Result := (
+    <figure class="sparkline">
+      <svg viewBox={vb} role="img" aria-label={ariaLbl} preserveAspectRatio="none">
+        <polygon points={area} class="spark-area" />
+        <polyline points={pts} class="spark-line" fill="none" />
+        <circle cx={FormatFloat('0.0', lx, FS)} cy={FormatFloat('0.0', ly, FS)} r="3.5" class="spark-dot" />
+      </svg>
+      <figcaption>
+        <span>{firstLbl}</span>
+        <span class="muted">{lbl}</span>
+        <strong>{lastLbl}</strong>
+      </figcaption>
+    </figure>
+  );
+end;
+
+// @Component
+function Bars(props: TLynVal): TLynNode;
+var
+  vals, barList: TLynVal;
+  h, n, w, gap, totalW, i, bh, dayAgo: Integer;
+  maxV, v: Int64;
+  lbl, vb, tip: AnsiString;
+begin
+  vals := props['values'];
+  h := Integer(props.GetInt('height', 90));
+  lbl := props.GetStr('label', '');
+  n := vals.Len;
+  if n = 0 then Exit(LynNodeEmpty);
+
+  maxV := 1;
+  for i := 0 to n - 1 do
+  begin
+    v := vals.At[i].AsInt(0);
+    if v > maxV then maxV := v;
+  end;
+  w := 8;
+  gap := 3;
+  totalW := n * (w + gap);
+  vb := '0 0 ' + IntToStr(totalW) + ' ' + IntToStr(h);
+  barList := LynArr;
+  for i := 0 to n - 1 do
+  begin
+    v := vals.At[i].AsInt(0);
+    bh := Round(v * (h - 4) / maxV);
+    if bh < 1 then bh := 1;
+    dayAgo := n - 1 - i;
+    if dayAgo = 0 then tip := IntToStr(v) + ' posts, today'
+    else tip := IntToStr(v) + ' posts, ' + IntToStr(dayAgo) + ' days ago';
+    barList.Push(LynObj([
+      LynStr('x'), LynInt(i * (w + gap)),
+      LynStr('y'), LynInt(h - bh),
+      LynStr('h'), LynInt(bh),
+      LynStr('tip'), LynStr(tip)
+    ]));
+  end;
+
+  Result := (
+    <figure class="bars">
+      <svg viewBox={vb} role="img" aria-label={lbl}>
+        {map(barList, b => <rect x={b['x']} y={b['y']} width={w} height={b['h']} rx="2"><title>{b['tip']}</title></rect>)}
+      </svg>
+      <figcaption class="muted">{lbl}</figcaption>
+    </figure>
+  );
+end;
+
+// @Component
+function ActivityGrid(props: TLynVal): TLynNode;
+const
+  DAYS: array[0..6] of AnsiString = ('Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat');
+var
+  grid, rowsArr, cellsArr: TLynVal;
+  d, h: Integer;
+  maxV, v: Int64;
+  FS: TFormatSettings;
+  ratio, hh, tip: AnsiString;
+begin
+  grid := props['grid'];
+  FS := DefaultFormatSettings;
+  FS.DecimalSeparator := '.';
+  maxV := 1;
+  for d := 0 to 6 do
+    if d < grid.Len then
+      for h := 0 to 23 do
+        if h < grid.At[d].Len then
+        begin
+          v := grid.At[d].At[h].AsInt(0);
+          if v > maxV then maxV := v;
+        end;
+
+  rowsArr := LynArr;
+  for d := 0 to 6 do
+  begin
+    cellsArr := LynArr;
+    for h := 0 to 23 do
+    begin
+      if (d < grid.Len) and (h < grid.At[d].Len) then v := grid.At[d].At[h].AsInt(0) else v := 0;
+      ratio := FormatFloat('0.##', v / maxV, FS);
+      if h < 10 then hh := '0' + IntToStr(h) else hh := IntToStr(h);
+      tip := DAYS[d] + ' ' + hh + ':00 — ' + IntToStr(v) + ' posts';
+      cellsArr.Push(LynObj([LynStr('style'), LynStr('--v: ' + ratio), LynStr('tip'), LynStr(tip)]));
+    end;
+    rowsArr.Push(LynObj([LynStr('day'), LynStr(DAYS[d]), LynStr('cells'), cellsArr]));
+  end;
+
+  Result := (
+    <div class="heat" role="img" aria-label="Posting activity by weekday and hour, UTC">
+      {map(rowsArr, r =>
+        <div class="heat-row">
+          <span class="heat-day">{r['day']}</span>
+          {map(r['cells'], c => <span class="heat-cell" style={c['style']} title={c['tip']}></span>)}
+        </div>
+      )}
+      <div class="heat-row heat-axis">
+        <span class="heat-day"></span>
+        <span>0h</span><span>6h</span><span>12h</span><span>18h</span><span>23h</span>
+      </div>
+    </div>
+  );
+end;
+
+// @Component
+function ProfilePostList(props: TLynVal): TLynNode;
+var
+  posts: TLynVal;
+begin
+  posts := props['posts'];
+  if posts.Len = 0 then Exit(<EmptyState title="No posts yet" />);
+  Result := (
+    <ol class="post-list">
+      {map(posts, p =>
+        <li class="post-list-item">
+          <div class={if p.GetInt('score') > 0 then 'mini-score pos' else 'mini-score'}>{p['score']}</div>
+          <div>
+            <a class="post-list-title" href={'/p/' + str(p['id'])}>
+              {p['title']}{if p.GetInt('number') > 1 then ' · #' + str(p['number']) else ''}
+            </a>
+            {if p.GetBool('isSolution') then <span class="solved-badge">✓ accepted</span> else null}
+            <p class="muted">{p['excerpt']}</p>
+            <div class="thread-meta"><CategoryChip category={p['category']} /> <When ts={p['createdAt']} /></div>
+          </div>
+        </li>
+      )}
+    </ol>
+  );
+end;
+
+// @Component
+function BadgeList(props: TLynVal): TLynNode;
+var
+  badges: TLynVal;
+begin
+  badges := props['badges'];
+  Result := (
+    <div class="badge-grid">
+      {map(badges, b =>
+        <div class={'badge-card tier-' + b.GetStr('tier')}>
+          <span class="badge-icon" aria-hidden="true">{b['icon']}</span>
+          <div>
+            <strong>{b['name']}</strong>
+            <div class="muted small">{b['description']}</div>
+            <div class="muted small">earned <When ts={b['awardedAt']} /></div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+end;
+
+// @Component
+function RepHistory(props: TLynVal): TLynNode;
+var
+  events: TLynVal;
+begin
+  events := props['events'];
+  Result := (
+    <table class="table rep-table">
+      <thead><tr><th class="num">Change</th><th>Why</th><th>Where</th><th>When</th></tr></thead>
+      <tbody>
+        {map(events, e =>
+          <tr>
+            <td class={if e.GetInt('delta') > 0 then 'num pos' else if e.GetInt('delta') < 0 then 'num neg' else 'num muted'}>
+              {if e.GetInt('delta') > 0 then '+' else ''}{e['delta']}
+              {if (e.GetInt('delta') = 0) and (Pos('upvote', e.GetStr('reason')) = 1) then ' (daily cap)' else ''}
+            </td>
+            <td>{e['reason']}</td>
+            <td>
+              {if not e['postId'].IsNull then <a href={'/p/' + str(e['postId'])}>{coalesce(e['title'], 'post')}</a> else '—'}
+            </td>
+            <td><When ts={e['createdAt']} /></td>
+          </tr>
+        )}
+      </tbody>
+    </table>
+  );
+end;

@@ -1,0 +1,97 @@
+uses forum_format, forum_data, forum_auth, forum_ui, forum_sidebar, forum_comp_thread;
+
+// @Page('/categories')
+function Categories(props: TLynVal): TLynNode;
+var
+  tree: TLynVal;
+begin
+  LynPageTitle('Categories · Agora');
+  tree := CategoryTree(CurrentUser);
+  Result := (
+    <div class="content-wide">
+      <div class="page-head"><h1>Categories</h1></div>
+      <CategoryGrid tree={tree} />
+    </div>
+  );
+end;
+
+// @Page('/c/:slug')
+function CategoryPage(props: TLynVal): TLynNode;
+var
+  viewer, cat, tree, children, ids, parentRow, feed: TLynVal;
+  slug, sort, filter, pageBase: AnsiString;
+  page: Integer;
+  i: SizeInt;
+begin
+  viewer := CurrentUser;
+  slug := props.GetStr('slug', '');
+  cat := CategoryBySlug(slug);
+  if cat.IsNull then LynPageNotFound;
+  if not CanSeeCategory(viewer, LynObj([LynStr('staff_only'), LynInt(Ord(cat.GetBool('staffOnly')))])) then
+    LynPageNotFound;
+
+  children := LynArr;
+  tree := CategoryTree(viewer);
+  for i := 0 to tree.Len - 1 do
+    if tree.At[i].GetInt('id') = cat.GetInt('id') then
+    begin
+      children := tree.At[i]['children'];
+      Break;
+    end;
+
+  ids := LynArr([LynInt(cat.GetInt('id'))]);
+  for i := 0 to children.Len - 1 do
+    ids.Push(LynInt(children.At[i].GetInt('id')));
+
+  if not cat['parentId'].IsNull then
+    parentRow := DbOne('SELECT name, slug, color FROM categories WHERE id = ?', [LynInt(cat.GetInt('parentId'))])
+  else
+    parentRow := LynNull;
+
+  sort := props.GetStr('sort', 'hot');
+  if (sort <> 'hot') and (sort <> 'active') and (sort <> 'new') and (sort <> 'top') and (sort <> 'views') then
+    sort := 'hot';
+  filter := props.GetStr('filter', '');
+  page := Integer(props.GetInt('page', 1));
+  if page < 1 then page := 1;
+
+  feed := ThreadFeed(viewer, LynObj([
+    LynStr('sort'), LynStr(sort),
+    LynStr('filter'), LynStr(filter),
+    LynStr('page'), LynInt(page),
+    LynStr('categoryIds'), ids
+  ]));
+
+  LynPageTitle(cat.GetStr('name') + ' · Agora');
+  pageBase := '/c/' + slug + '?sort=' + sort;
+  if filter <> '' then pageBase := pageBase + '&filter=' + filter;
+
+  Result := (
+    <div class="with-sidebar">
+      <div class="content">
+        <div class="category-hero" style={'--c: ' + cat.GetStr('color')}>
+          {if not parentRow.IsNull then
+            <a class="crumb" href={'/c/' + parentRow.GetStr('slug')}>{parentRow['name']} ›</a>
+          else null}
+          <h1>{cat['name']}</h1>
+          <p>{cat['description']}</p>
+          <div class="category-hero-meta">
+            <span>{ShortNum(cat.GetInt('threadCount'))} threads</span>
+            {if cat.GetBool('qa') then <span class="chip">Q&amp;A: answers can be accepted</span> else null}
+            {if cat.GetInt('minTrust') > 0 then <span class="chip">Starting threads needs trust level {cat['minTrust']}</span> else null}
+            {if not viewer.IsNull then <a class="btn btn-primary btn-sm" href={'/new?category=' + IntToStr(cat.GetInt('id'))}>+ New thread here</a> else null}
+          </div>
+          {if children.Len > 0 then
+            <div class="subcat-strip">
+              {map(children, c => <CategoryChip category={c} />)}
+            </div>
+          else null}
+        </div>
+        <FeedTabs base={'/c/' + slug} sort={sort} filter={filter} signedIn={not viewer.IsNull} />
+        <ThreadList threads={feed['threads']} showCategory={children.Len > 0} empty="No threads in this category yet. Start one!" />
+        <Pagination page={page} pages={feed['pages']} base={pageBase} />
+      </div>
+      <ForumSidebar viewer={viewer} />
+    </div>
+  );
+end;

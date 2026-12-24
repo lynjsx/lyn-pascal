@@ -1,0 +1,64 @@
+// @Unit('coop_format')
+
+function CoopRound2(V: Double): Double;
+var
+  Scale: Double;
+begin
+  Scale := 100.0;
+  Result := Round(V * Scale) / Scale;
+end;
+
+function CoopNowIso: AnsiString;
+begin
+  Result := FormatDateTime('yyyy-mm-dd"T"hh:nn:ss".000Z"', LocalTimeToUniversal(Now));
+end;
+
+function CoopTodayStr: AnsiString;
+begin
+  Result := FormatDateTime('yyyy-mm-dd', LocalTimeToUniversal(Now));
+end;
+
+function CoopPadNum(N: Int64; Width: Integer): AnsiString;
+var
+  S: AnsiString;
+begin
+  S := IntToStr(N);
+  while Length(S) < Width do
+    S := '0' + S;
+  Result := S;
+end;
+
+function CoopAddMonths(const StartDateStr: AnsiString; Months: Integer): AnsiString;
+var
+  Y, M, D: Word;
+  Dt: TDateTime;
+begin
+  if Length(StartDateStr) >= 10 then
+  begin
+    Y := Word(StrToIntDef(Copy(StartDateStr, 1, 4), 2026));
+    M := Word(StrToIntDef(Copy(StartDateStr, 6, 2), 1));
+    D := Word(StrToIntDef(Copy(StartDateStr, 9, 2), 1));
+    if (M >= 1) and (M <= 12) and (D >= 1) and (D <= 31) then
+    begin
+      try
+        Dt := EncodeDate(Y, M, D);
+      except
+        Dt := Date;
+      end;
+    end
+    else
+      Dt := Date;
+  end
+  else
+    Dt := Date;
+  Result := FormatDateTime('yyyy-mm-dd', IncMonth(Dt, Months));
+end;
+
+function CoopRefSuffix: AnsiString;
+var
+  T: AnsiString;
+begin
+  T := IntToStr(GetTickCount64 mod 100000);
+  while Length(T) < 5 do T := '0' + T;
+  Result := T;
+end;

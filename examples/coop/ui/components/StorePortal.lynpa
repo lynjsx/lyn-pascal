@@ -1,0 +1,377 @@
+// @Unit('coop_store_ui')
+uses coop_store, coop_auth;
+
+// @Rpc
+// @Auth
+function submitStoreOrder(const Items: TLynVal; const PaymentMethod, FulfillmentType, DeliveryAddress: AnsiString; LoanTermMonths: Integer; DownPayment: Double; const CoMakerIds: TLynVal): TLynVal;
+var
+  M, InObj: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  InObj := LynObj([
+    LynStr('items'), Items,
+    LynStr('paymentMethod'), LynStr(PaymentMethod),
+    LynStr('fulfillmentType'), LynStr(FulfillmentType),
+    LynStr('deliveryAddress'), LynStr(DeliveryAddress),
+    LynStr('loanTermMonths'), LynInt(LoanTermMonths),
+    LynStr('downPayment'), LynFloat(DownPayment),
+    LynStr('coMakerIds'), CoMakerIds
+  ]);
+  Result := CoopPlaceStoreOrder(M.GetInt('id'), InObj);
+end;
+
+// @Rpc
+// @Auth
+function submitStoreOrderStatus(OrderId: Int64; const Status: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := CoopUpdateOrderStatus(M.GetInt('id'), OrderId, Status);
+end;
+
+// @Rpc
+// @Auth
+function fetchStoreRefresh: TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynNull);
+  Result := CoopGetStoreData(M.GetInt('id'));
+end;
+
+// @Component
+function StorePortal(props: TLynVal): TLynNode;
+var
+  initial, canManage: TLynVal;
+  data, tab, category, search, cart, paymentMethod, fulfillmentType: TLynVal;
+  deliveryAddress, loanTermMonths, downPayment, selectedCoMakers: TLynVal;
+  busy, feedback, feedbackTone: TLynVal;
+begin
+  initial := props['initial'];
+  canManage := LynBool(initial['member'].GetBool('isEmployee') or initial['member'].GetBool('isDirector'));
+
+  data := state(initial);
+  tab := state('shop');
+  category := state('All');
+  search := state('');
+  cart := state(LynArr);
+  paymentMethod := state('savings_deduct');
+  fulfillmentType := state('pickup');
+  deliveryAddress := state(initial['member']['address']);
+  loanTermMonths := state('12');
+  downPayment := state('2000');
+  selectedCoMakers := state(LynArr);
+  busy := state(False);
+  feedback := state('');
+  feedbackTone := state('info');
+
+  Result := (
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      {LynIf(feedback <> '', (<div class={'alert alert-' + str(feedbackTone)}>{feedback}</div>), (null))}
+
+      <div class="tabs">
+        <button type="button" class={if tab = 'shop' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin tab := 'shop'; end}>Catalog & Cart ({count(cart)})</button>
+        <button type="button" class={if tab = 'orders' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin tab := 'orders'; end}>My Orders ({count(data['orders'])})</button>
+        {LynIf(truthy(canManage), (<button type="button" class={if tab = 'fulfillment' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin tab := 'fulfillment'; end}>Staff Fulfillment ({count(data['allOrders'])})</button>), (null))}
+      </div>
+
+      {LynIf(tab = 'shop', (
+        <div class="grid grid-3" style="align-items:start;">
+          <div style="grid-column: span 2; display:flex; flex-direction:column; gap:14px;">
+            <div class="card">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="st-cat">Category</label>
+                  <select id="st-cat" value={category} onChange={procedure(e) begin category := e.target.value; end}>
+                    <option value="All">All Categories</option>
+                    <option value="Appliances">Appliances</option>
+                    <option value="Tech & Work">Tech & Work</option>
+                    <option value="Groceries">Groceries</option>
+                    <option value="Home & Living">Home & Living</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="st-q">Search Products</label>
+                  <input id="st-q" value={search} onInput={procedure(e) begin search := e.target.value; end} placeholder="Rice, Refrigerator, Laptop..." />
+                </div>
+              </div>
+            </div>
+
+            <div class="grid grid-2">
+              {map(filter(data['products'], p =>
+                ((category = 'All') or (p['category'] = category)) and
+                ((trimStr(search) = '') or containsText(p['name'], trimStr(search)) or containsText(p['sku'], trimStr(search)) or containsText(p['category'], trimStr(search)))
+              ), p =>
+                <div key={p['id']} class="card" style="display:flex; flex-direction:column; justify-content:space-between; gap:12px;">
+                  <div>
+                    <div class="card-header" style="margin-bottom:6px;">
+                      <span class="badge">{p['category']}</span>
+                      {LynIf(truthy(p['applianceEligible']), (<span class="badge badge-info">Appliance Loan Eligible</span>), (null))}
+                    </div>
+                    <h3 class="card-title">{p['name']}</h3>
+                    <div class="card-sub mono">{p['sku']} · Stock: {p['stock']}</div>
+                    <p style="font-size:0.86rem; margin:8px 0 0;" class="muted">{p['description']}</p>
+                  </div>
+                  <div style="display:flex; align-items:center; justify-content:space-between; border-top:1px solid var(--border); padding-top:10px;">
+                    <div>
+                      <div style="font-size:1.15rem; font-weight:800;">₱{formatMoney(p['memberPrice'])}</div>
+                      <div class="card-sub" style="text-decoration:line-through;">Retail ₱{formatMoney(p['retailPrice'])}</div>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn btn-primary btn-sm"
+                      disabled={not (p['stock'] > 0)}
+                      onClick={procedure begin
+                        if p['stock'] > 0 then begin
+                          let existing := find(cart, c => c['productId'] = p['id']);
+                          if truthy(existing) then begin
+                            if p['stock'] > existing['qty'] then begin
+                              cart := map(cart, c => if c['productId'] = p['id'] then merge(c, { qty: c['qty'] + 1 }) else c);
+                            end;
+                          end else begin
+                            cart := push(cart, {
+                              productId: p['id'],
+                              name: p['name'],
+                              unitPrice: p['memberPrice'],
+                              qty: 1,
+                              applianceEligible: p['applianceEligible']
+                            });
+                          end;
+                        end;
+                      end}
+                    >{if p['stock'] > 0 then 'Add to Cart' else 'Out of Stock'}</button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Shopping Cart</h2>
+                <div class="card-sub">Savings balance: ₱{formatMoney(data['member']['regularSavings'])}</div>
+              </div>
+            </div>
+
+            {LynIf(count(cart) = 0, (
+              <div class="empty-state">Add items from Coop Mart to check out.</div>
+            ), (
+              <form style="display:flex; flex-direction:column; gap:12px;" onSubmit={procedure(e) begin
+                e.preventDefault();
+                if count(cart) > 0 then begin
+                  busy := true;
+                  let orderItems := map(cart, c => merge({}, { productId: c['productId'], qty: c['qty'] }));
+                  let res := submitStoreOrder(orderItems, str(paymentMethod), str(fulfillmentType), str(deliveryAddress), StrToIntDef(str(loanTermMonths), 12), num(downPayment), selectedCoMakers);
+                  busy := false;
+                  if not truthy(res['ok']) then begin
+                    feedbackTone := 'danger';
+                    feedback := coalesce(res['error'], 'Checkout failed.');
+                  end else begin
+                    cart := [];
+                    selectedCoMakers := [];
+                    feedbackTone := 'success';
+                    if not (str(coalesce(res['loanNumber'], '')) = '') then begin
+                      feedback := 'Order ' + str(coalesce(res['orderNumber'], '')) + ' placed with Appliance Loan ' + str(res['loanNumber']) + '!';
+                    end else begin
+                      feedback := 'Order ' + str(coalesce(res['orderNumber'], '')) + ' placed successfully!';
+                    end;
+                    tab := 'orders';
+                    data := fetchStoreRefresh();
+                  end;
+                end;
+              end}>
+                {map(cart, item =>
+                  <div key={item['productId']} style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); padding-bottom:8px;">
+                    <div>
+                      <div style="font-weight:600; font-size:0.88rem;">{item['name']}</div>
+                      <div class="card-sub">₱{formatMoney(item['unitPrice'])} × {item['qty']}</div>
+                    </div>
+                    <div class="row-actions">
+                      <button type="button" class="btn btn-sm" onClick={procedure begin
+                        cart := filter(map(cart, c => if c['productId'] = item['productId'] then merge(c, { qty: c['qty'] - 1 }) else c), c => c['qty'] > 0);
+                      end}>-</button>
+                      <button type="button" class="btn btn-sm" onClick={procedure begin
+                        cart := map(cart, c => if c['productId'] = item['productId'] then merge(c, { qty: c['qty'] + 1 }) else c);
+                      end}>+</button>
+                    </div>
+                  </div>
+                )}
+
+                <div style="display:flex; justify-content:space-between; font-size:1.05rem; font-weight:800;">
+                  <span>Total</span>
+                  <span>₱{formatMoney(sum(map(cart, item => num(item['unitPrice']) * num(item['qty']))))}</span>
+                </div>
+
+                <div class="field">
+                  <label for="co-pay">Payment Method</label>
+                  <select id="co-pay" value={paymentMethod} onChange={procedure(e) begin paymentMethod := e.target.value; end}>
+                    <option value="savings_deduct">Deduct from Regular Savings</option>
+                    <option value="cash_pickup">Cash on Pickup / Delivery</option>
+                    {LynIf((count(cart) = 1) and (get(cart.At[0], 'qty', 0) = 1) and truthy(get(cart.At[0], 'applianceEligible', False)), (<option value="appliance_loan">Finance via Appliance Loan</option>), (null))}
+                  </select>
+                </div>
+
+                {LynIf((paymentMethod = 'appliance_loan') and (count(cart) = 1) and (get(cart.At[0], 'qty', 0) = 1) and truthy(get(cart.At[0], 'applianceEligible', False)), (
+                  <div style="display:flex; flex-direction:column; gap:10px; background:var(--surface-alt); padding:10px; border-radius:8px; border:1px solid var(--border);">
+                    <div class="field">
+                      <label for="co-dp">Down Payment (₱)</label>
+                      <input id="co-dp" type="number" min="0" value={downPayment} onInput={procedure(e) begin downPayment := e.target.value; end} />
+                    </div>
+                    <div class="field">
+                      <label for="co-term">Term ({get(data['applianceConfig'], 'minTermMonths', 6)}–{get(data['applianceConfig'], 'maxTermMonths', 24)} mos)</label>
+                      <input id="co-term" type="number" min={get(data['applianceConfig'], 'minTermMonths', 6)} max={get(data['applianceConfig'], 'maxTermMonths', 24)} value={loanTermMonths} onInput={procedure(e) begin loanTermMonths := e.target.value; end} />
+                    </div>
+                    <div class="field">
+                      <label>Co-Makers (need {get(data['applianceConfig'], 'requiredCoMakers', 1)})</label>
+                      <div style="display:flex; flex-wrap:wrap; gap:6px;">
+                        {map(data['peers'], peer =>
+                          <button
+                            key={peer['id']}
+                            type="button"
+                            class={if includes(selectedCoMakers, peer['id']) then 'btn btn-primary btn-sm' else 'btn btn-sm'}
+                            onClick={procedure begin
+                              if includes(selectedCoMakers, peer['id']) then begin
+                                selectedCoMakers := filter(selectedCoMakers, cid => not (cid = peer['id']));
+                              end else begin
+                                selectedCoMakers := push(selectedCoMakers, peer['id']);
+                              end;
+                            end}
+                          >{if includes(selectedCoMakers, peer['id']) then '✓ ' else '+ '}{peer['name']}</button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ), (null))}
+
+                <div class="field">
+                  <label for="co-ful">Fulfillment</label>
+                  <select id="co-ful" value={fulfillmentType} onChange={procedure(e) begin fulfillmentType := e.target.value; end}>
+                    <option value="pickup">Coop Mart Counter Pickup</option>
+                    <option value="delivery">Home Delivery</option>
+                  </select>
+                </div>
+
+                {LynIf(fulfillmentType = 'delivery', (
+                  <div class="field">
+                    <label for="co-addr">Delivery Address</label>
+                    <input id="co-addr" value={deliveryAddress} onInput={procedure(e) begin deliveryAddress := e.target.value; end} required />
+                  </div>
+                ), (null))}
+
+                <button class="btn btn-primary" type="submit" disabled={busy}>Place Order</button>
+              </form>
+            ))}
+          </div>
+        </div>
+      ), (LynIf(tab = 'orders', (
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">My Store Orders</h2>
+          </div>
+          {LynIf(count(data['orders']) = 0, (
+            <div class="empty-state">No store orders yet.</div>
+          ), (
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Order #</th>
+                    <th>Items</th>
+                    <th>Payment</th>
+                    <th>Fulfillment</th>
+                    <th class="num">Total</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {map(data['orders'], o =>
+                    <tr key={o['id']}>
+                      <td class="mono">{o['orderNumber']}</td>
+                      <td>{join(map(o['items'], it => str(it['qty']) + '× ' + str(it['name'])), ', ')}</td>
+                      <td><span class="badge">{o['paymentMethod']}</span></td>
+                      <td>{o['fulfillmentType']}</td>
+                      <td class="num">₱{formatMoney(o['totalAmount'])}</td>
+                      <td><span class={if o['status'] = 'completed' then 'badge badge-success' else (if o['status'] = 'cancelled' then 'badge badge-danger' else 'badge badge-warning')}>{o['status']}</span></td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          ))}
+        </div>
+      ), (
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Store Order Fulfillment Queue (Staff)</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Order #</th>
+                  <th>Member</th>
+                  <th>Items</th>
+                  <th>Payment</th>
+                  <th class="num">Total</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {map(data['allOrders'], o =>
+                  <tr key={o['id']}>
+                    <td class="mono">{o['orderNumber']}</td>
+                    <td>{o['memberName']}</td>
+                    <td>{join(map(o['items'], it => str(it['qty']) + '× ' + str(it['name'])), ', ')}</td>
+                    <td>{o['paymentMethod']}</td>
+                    <td class="num">₱{formatMoney(o['totalAmount'])}</td>
+                    <td><span class="badge">{o['status']}</span></td>
+                    <td>
+                      <div class="row-actions">
+                        {LynIf(o['status'] = 'pending_fulfillment', (
+                          <button type="button" class="btn btn-sm" disabled={busy} onClick={procedure begin
+                            busy := true;
+                            let res := submitStoreOrderStatus(o['id'], 'ready_for_release');
+                            busy := false;
+                            if not truthy(res['ok']) then begin
+                              feedbackTone := 'danger';
+                              feedback := coalesce(res['error'], 'Failed to update order.');
+                            end else begin
+                              feedbackTone := 'success';
+                              feedback := 'Order status updated to ready_for_release.';
+                              data := fetchStoreRefresh();
+                            end;
+                          end}>Mark Ready</button>
+                        ), (null))}
+                        {LynIf((o['status'] = 'pending_fulfillment') or (o['status'] = 'ready_for_release'), (
+                          <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={procedure begin
+                            busy := true;
+                            let res := submitStoreOrderStatus(o['id'], 'completed');
+                            busy := false;
+                            if not truthy(res['ok']) then begin
+                              feedbackTone := 'danger';
+                              feedback := coalesce(res['error'], 'Failed to update order.');
+                            end else begin
+                              feedbackTone := 'success';
+                              feedback := 'Order status updated to completed.';
+                              data := fetchStoreRefresh();
+                            end;
+                          end}>Complete</button>
+                        ), (null))}
+                      </div>
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ))))}
+    </div>
+  );
+end;

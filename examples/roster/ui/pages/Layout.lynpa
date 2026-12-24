@@ -1,0 +1,79 @@
+uses roster_actions, roster_chrome;
+
+// @Layout
+function Layout(props: TLynVal): TLynNode;
+var
+  user, accounts: TLynVal;
+  pending: Int64;
+  curPath, curTheme: AnsiString;
+  isLogin, isJobs: Boolean;
+begin
+  user := current_persona;
+  accounts := demo_accounts;
+  pending := pending_approvals_count;
+  curPath := LynPagePath;
+  curTheme := get_theme;
+  isLogin := curPath = '/login';
+  isJobs := (curPath = '/jobs') or (Pos('/jobs/', curPath) = 1);
+
+  if not GPageState.HasTitle then
+    LynPageTitle('ShiftGrid — Lyn Employee Shift Roster');
+  LynPageHead('<link rel="stylesheet" href="/style.css">');
+  if curTheme = 'dark' then
+  begin
+    LynPageHead('<meta name="theme-color" content="#0f172a">');
+    LynPageHead('<style>:root{--bg:#0b1120;--surface:#111827;--surface-2:#1e293b;--border:#263248;--text:#f1f5f9;--muted:#94a3b8;--accent:#6366f1;--accent-soft:rgba(99,102,241,.18);--shadow:0 10px 30px rgba(0,0,0,.45)}</style>');
+  end
+  else
+    LynPageHead('<meta name="theme-color" content="#f8fafc">');
+
+  Result := (
+    <div class={if isLogin then 'app-shell auth-shell' else 'app-shell'}>
+      {(not isLogin) ? (
+        <aside class="sidebar">
+          <div class="brand">
+            <span class="brand-mark">SG</span>
+            <div>
+              <div class="brand-name">ShiftGrid</div>
+              <div class="brand-sub">Native Lyn Pascal Roster</div>
+            </div>
+          </div>
+
+          <nav class="nav-list">
+            <a href="/" class={classes(['nav-item', if curPath = '/' then 'active' else ''])}>
+              <span class="nav-ic">▦</span>
+              <span>Weekly Roster</span>
+            </a>
+            <a href="/requests" class={classes(['nav-item', if curPath = '/requests' then 'active' else ''])}>
+              <span class="nav-ic">⇄</span>
+              <span>Swaps & Time Off</span>
+              {(pending > 0) ? (<span class="nav-badge">{pending}</span>) : (null)}
+            </a>
+            <a href="/staff" class={classes(['nav-item', if curPath = '/staff' then 'active' else ''])}>
+              <span class="nav-ic">◎</span>
+              <span>Staff & Depts</span>
+            </a>
+            {pay_is_shown ? (<a href="/analytics" class={classes(['nav-item', if curPath = '/analytics' then 'active' else ''])}>
+              <span class="nav-ic">◩</span>
+              <span>Budget & Payroll</span>
+            </a>) : (null)}
+            <a href="/jobs" class={classes(['nav-item', if isJobs then 'active' else ''])}>
+              <span class="nav-ic">⚡</span>
+              <span>Background Jobs</span>
+            </a>
+          </nav>
+
+          <div class="sidebar-spacer"></div>
+
+          <SidebarControls user={user} accounts={accounts} curPath={curPath} initialTheme={curTheme} />
+        </aside>
+      ) : (null)}
+
+      <main class={if isLogin then 'main-area auth-main' else 'main-area'}>
+        {props['children']}
+      </main>
+
+      <ToastBar />
+    </div>
+  );
+end;

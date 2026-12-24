@@ -1,0 +1,18 @@
+// @Unit('board_avatar')
+
+// @Component
+function Avatar(props: TLynVal): TLynNode;
+var
+  Name, Init: AnsiString;
+  Words: TStringArray;
+  I: SizeInt;
+begin
+  Name := props.GetStr('name', '');
+  Words := SplitString(Trim(Name), ' ');
+  Init := '';
+  for I := 0 to High(Words) do
+    if Words[I] <> '' then Init := Init + UpCase(Words[I][1]);
+  Result := (
+    <span class="avatar" title={Name}>{Init}</span>
+  );
+end;

@@ -1,0 +1,122 @@
+uses kanban_actions;
+
+// @Page('/team')
+function Team(props: TLynVal): TLynNode;
+var
+  user, isLead, initTeam: TLynVal;
+  teamData, toast, recipient, sending, mailErr: TLynVal;
+begin
+  user := CurrentUser;
+  if user.IsNull then
+    LynPageRedirect('/login');
+
+  isLead := LynBool(IsLeadUser(user));
+  initTeam := loadTeamWorkload;
+
+  LynPageTitle('Team Workload & Email Digest — SprintFlow');
+
+  teamData := state(initTeam);
+  toast := context('toast', '');
+  recipient := state(coalesce(user['email'], LynStr('maya@sprintflow.io')));
+  sending := state(LynBool(False));
+  mailErr := state(LynStr(''));
+
+  Result := (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Team Capacity & Digest</h1>
+          <p class="muted">
+            Live story-point utilization · {teamData['unassignedCount']} unassigned task(s) ({teamData['unassignedPts']} pts)
+          </p>
+        </div>
+      </header>
+
+      <section class="team-grid">
+        {map(teamData['members'], m =>
+          <article key={m['id']} class="panel">
+            <div class="row-between">
+              <div class="row-gap">
+                <div class="avatar" style={'background:' + str(m['avatar_color'])}>
+                  {m['initials']}
+                </div>
+                <div>
+                  <strong>{m['name']}</strong>
+                  <div class="small muted">{m['title']}</div>
+                </div>
+              </div>
+              <span class={classes(['pill', 'pill-' + str(m['status'])])}>{m['status_upper']}</span>
+            </div>
+
+            <div class="util-bar-wrap">
+              <div class="row-between small">
+                <span>Active Load</span>
+                <strong>{m['open_pts']} / {m['capacity_pts']} pts ({m['utilization_pct']}%)</strong>
+              </div>
+              <div class="progress-track">
+                <div
+                  class={classes(['progress-fill', if m['utilization_pct'] > 100 then 'fill-danger' else ''])}
+                  style={'width:' + str(m['bar_pct']) + '%'}
+                ></div>
+              </div>
+            </div>
+
+            <div class="row-between small muted">
+              <span>{m['open_tasks']} open · {m['done_pts']} pts done</span>
+              <span>{m['urgent']} urgent · {m['bugs']} bugs</span>
+            </div>
+          </article>
+        )}
+      </section>
+
+      <section class="panel">
+        <div class="row-between">
+          <div>
+            <h2>Queueable Email Digest (Lyn Mailer + Queue)</h2>
+            <p class="small muted">
+              Dispatches a plain-text workload digest via <code>LynMailSend()</code> ({teamData['sentDigestsCount']} sent to dev outbox)
+            </p>
+          </div>
+        </div>
+
+        {LynIf(truthy(isLead), (
+          <form
+            class="inline-form"
+            onSubmit={procedure(e) begin
+              e.preventDefault();
+              sending := true;
+              mailErr := '';
+              let res := sendSprintDigest(recipient);
+              if res['ok'] then begin
+                teamData := res['team'];
+                toast := 'Delivered Sprint Digest email to ' + str(res['to']) + '!';
+              end else begin
+                mailErr := coalesce(res['error'], 'Could not send digest.');
+              end;
+              sending := false;
+            end}
+          >
+            <input
+              type="email"
+              value={recipient}
+              onInput={procedure(e) begin recipient := e.target.value; end}
+              placeholder="recipient@sprintflow.io"
+              required={True}
+            />
+            <button type="submit" class="btn btn-primary" disabled={sending}>
+              {if sending then 'Sending...' else '✉ Send Digest Email'}
+            </button>
+          </form>
+        ), (
+          <p class="small muted">Switch to Admin or Lead role in the sidebar to trigger team digest emails.</p>
+        ))}
+
+        {if truthy(mailErr) then <div class="alert alert-danger">{mailErr}</div> else null}
+
+        {if truthy(teamData['lastDigest']) then
+          <pre class="mail-preview">{teamData['lastDigest']}</pre>
+        else null}
+      </section>
+    </div>
+  );
+end;

@@ -1,0 +1,983 @@
+uses kanban_actions;
+
+// @Page('/')
+function Index(props: TLynVal): TLynNode;
+var
+  user, initBoard, projCode, canManageColumns, canDeleteTasks, prioChips: TLynVal;
+  board, toast: TLynVal;
+  priorityFilter, sprintFilter, assigneeFilter, search: TLynVal;
+  dragId, dropColId, dropBeforeId: TLynVal;
+  quickColId, quickTitle: TLynVal;
+  drawerOpen, drawerZ, detailId, detailCode, detailTitle, detailDesc: TLynVal;
+  detailColId, detailSprintId, detailPriority, detailType, detailPts: TLynVal;
+  detailAssigneeId, detailDue, detailLabels: TLynVal;
+  detailChecklist, detailComments, detailAttachments: TLynVal;
+  newCheckText, newCommentText, detailSaving, detailErr: TLynVal;
+  upLoading, upProgress, upErr, upLastFile: TLynVal;
+  colModalOpen, colModalZ, colEditId, colEditName, colEditColor, colEditWip, colErr: TLynVal;
+  initPrio, initSprint, initQ: AnsiString;
+begin
+  user := CurrentUser;
+  if user.IsNull then
+    LynPageRedirect('/login');
+
+  initBoard := loadKanbanBoard(props.GetStr('project', 'SFL'));
+  projCode := coalesce(initBoard['project']['code'], LynStr('SFL'));
+  canManageColumns := LynBool(isAllowed('board.manage_columns'));
+  canDeleteTasks := LynBool(isAllowed('tasks.delete'));
+
+  prioChips := LynArr([
+    LynObj([LynStr('key'), LynStr('urgent'), LynStr('label'), LynStr('Urgent')]),
+    LynObj([LynStr('key'), LynStr('high'), LynStr('label'), LynStr('High')]),
+    LynObj([LynStr('key'), LynStr('medium'), LynStr('label'), LynStr('Medium')]),
+    LynObj([LynStr('key'), LynStr('low'), LynStr('label'), LynStr('Low')])
+  ]);
+
+  LynPageTitle(projCode.AsStr('SFL') + ' Board — SprintFlow');
+
+  initPrio := LowerCase(Trim(props.GetStr('priority', 'ALL')));
+  if (initPrio = '') or (initPrio = 'all') then initPrio := 'ALL';
+  initSprint := Trim(props.GetStr('sprint', 'ALL'));
+  if initSprint = '' then initSprint := 'ALL';
+  initQ := props.GetStr('q', '');
+
+  board := state(initBoard);
+  toast := context('toast', '');
+
+  priorityFilter := state(LynStr(initPrio));
+  sprintFilter := state(LynStr(initSprint));
+  assigneeFilter := state(LynInt(props.GetInt('assignee', 0)));
+  search := state(LynStr(initQ));
+
+  // HTML5 Drag-and-Drop reactive state
+  dragId := state(LynInt(0));
+  dropColId := state(LynInt(0));
+  dropBeforeId := state(LynInt(0));
+
+  // Inline Quick-Add Card per column
+  quickColId := state(LynInt(0));
+  quickTitle := state(LynStr(''));
+
+  // Slide-over Task Detail Drawer state
+  drawerOpen := state(LynBool(False));
+  drawerZ := state(LynInt(z_index('modal')));
+  detailId := state(LynInt(0));
+  detailCode := state(LynStr(''));
+  detailTitle := state(LynStr(''));
+  detailDesc := state(LynStr(''));
+  detailColId := state(LynInt(0));
+  detailSprintId := state(LynInt(0));
+  detailPriority := state(LynStr('medium'));
+  detailType := state(LynStr('feature'));
+  detailPts := state(LynInt(3));
+  detailAssigneeId := state(LynInt(0));
+  detailDue := state(LynStr(''));
+  detailLabels := state(LynStr(''));
+  detailChecklist := state(LynArr);
+  detailComments := state(LynArr);
+  detailAttachments := state(LynArr);
+  newCheckText := state(LynStr(''));
+  newCommentText := state(LynStr(''));
+  detailSaving := state(LynBool(False));
+  detailErr := state(LynStr(''));
+
+  // Multipart attachment upload state
+  upLoading := state(LynBool(False));
+  upProgress := state(LynInt(0));
+  upErr := state(LynStr(''));
+  upLastFile := state(LynStr(''));
+
+  // Column Editor Modal state
+  colModalOpen := state(LynBool(False));
+  colModalZ := state(LynInt(z_index('modal')));
+  colEditId := state(LynInt(0));
+  colEditName := state(LynStr(''));
+  colEditColor := state(LynStr('#6366f1'));
+  colEditWip := state(LynInt(0));
+  colErr := state(LynStr(''));
+
+  Result := (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <div class="row-gap">
+            <span class="proj-key-badge" style={'background:' + str(coalesce(board['project']['color'], '#6366f1'))}>
+              {coalesce(board['project']['code'], 'SFL')}
+            </span>
+            <h1>{coalesce(board['project']['name'], 'SprintFlow')}</h1>
+          </div>
+          <p class="muted">
+            Drag cards across columns or drop onto any card to reorder · Native Lyn Pascal
+          </p>
+        </div>
+
+        <div class="head-actions">
+          {LynIf(truthy(canManageColumns), (
+            <button
+              type="button"
+              class="btn btn-ghost"
+              onClick={procedure begin
+                colEditId := 0;
+                colEditName := '';
+                colEditColor := '#6366f1';
+                colEditWip := 0;
+                colErr := '';
+                colModalZ := z_index_next('modal');
+                colModalOpen := true;
+              end}
+            >
+              + Add Column
+            </button>
+          ), LynNodeEmpty)}
+          <div permission="tasks.create">
+            <button
+              type="button"
+              class="btn btn-primary"
+              onClick={procedure begin
+                let cols := board['columns'];
+                if count(cols) > 1 then begin
+                  quickColId := cols[1]['id'];
+                end else if count(cols) > 0 then begin
+                  quickColId := cols[0]['id'];
+                end;
+                quickTitle := '';
+              end}
+            >
+              + New Task
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <section class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-label">Open Tasks</div>
+          <div class="kpi-val">{coalesce(board['metrics']['openTasks'], 0)}</div>
+          <div class="kpi-sub">
+            {coalesce(board['metrics']['doneTasks'], 0)} completed · {coalesce(board['metrics']['totalTasks'], count(board['tasks']))} total
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Sprint Completion</div>
+          <div class="kpi-val">{coalesce(board['metrics']['completionPct'], 0)}%</div>
+          <div class="kpi-sub">
+            {coalesce(board['metrics']['donePoints'], 0)} / {coalesce(board['metrics']['totalPoints'], 0)} story points
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Unassigned</div>
+          <div class={classes(['kpi-val', if coalesce(board['metrics']['unassignedTasks'], 0) > 0 then 'text-warn' else ''])}>
+            {coalesce(board['metrics']['unassignedTasks'], 0)}
+          </div>
+          <div class="kpi-sub">Balance on Sprints page</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Alerts (WIP / Overdue)</div>
+          <div class={classes(['kpi-val', if (coalesce(board['metrics']['wipAlerts'], 0) + coalesce(board['metrics']['overdueTasks'], 0)) > 0 then 'text-danger' else ''])}>
+            {coalesce(board['metrics']['wipAlerts'], 0) + coalesce(board['metrics']['overdueTasks'], 0)}
+          </div>
+          <div class="kpi-sub">
+            {coalesce(board['metrics']['wipAlerts'], 0)} WIP · {coalesce(board['metrics']['overdueTasks'], 0)} overdue
+          </div>
+        </div>
+      </section>
+
+      <section class="toolbar">
+        <div class="filter-group">
+          <button
+            type="button"
+            class={classes(['chip', if priorityFilter = 'ALL' then 'active' else ''])}
+            onClick={procedure begin priorityFilter := 'ALL'; end}
+          >
+            All Priorities
+          </button>
+          {map(prioChips, prio =>
+            <button
+              key={prio['key']}
+              type="button"
+              class={classes(['chip', 'prio-' + str(prio['key']), if priorityFilter = prio['key'] then 'active' else ''])}
+              onClick={procedure begin priorityFilter := prio['key']; end}
+            >
+              {prio['label']}
+            </button>
+          )}
+        </div>
+
+        <div class="toolbar-right">
+          <select
+            class="compact-select"
+            value={sprintFilter}
+            onChange={procedure(e) begin sprintFilter := e.target.value; end}
+          >
+            <option value="ALL" selected={sprintFilter = 'ALL'}>All Sprints & Backlog</option>
+            <option value="active" selected={sprintFilter = 'active'}>Active Sprint Only</option>
+            <option value="backlog" selected={sprintFilter = 'backlog'}>Backlog Only</option>
+            {map(board['sprints'], sp =>
+              <option key={sp['id']} value={str(sp['id'])} selected={sprintFilter = str(sp['id'])}>
+                {sp['name']}
+              </option>
+            )}
+          </select>
+
+          <select
+            class="compact-select"
+            value={str(assigneeFilter)}
+            onChange={procedure(e) begin assigneeFilter := strtointdef(e.target.value, 0); end}
+          >
+            <option value="0" selected={assigneeFilter = 0}>All Assignees</option>
+            {map(board['users'], u =>
+              <option key={u['id']} value={str(u['id'])} selected={assigneeFilter = u['id']}>
+                {u['name']}
+              </option>
+            )}
+          </select>
+
+          <input
+            type="search"
+            class="search-input"
+            placeholder="Search code, title, label..."
+            value={search}
+            onInput={procedure(e) begin search := e.target.value; end}
+          />
+        </div>
+      </section>
+
+      <section class="kanban-board">
+        {map(board['columns'], col =>
+          <div
+            key={col['id']}
+            data-col-id={col['id']}
+            class={classes([
+              'kanban-col',
+              if (dropColId = col['id']) and (dragId > 0) then 'drop-target' else '',
+              if (col['wip_limit'] > 0) and (count(filter(board['tasks'], t => (t['column_id'] = col['id']) and ((priorityFilter = 'ALL') or (t['priority'] = priorityFilter)) and ((sprintFilter = 'ALL') or ((sprintFilter = 'backlog') and (t['sprint_id'] = 0)) or ((sprintFilter = 'active') and (t['sprint_id'] = board['activeSprintId'])) or (str(t['sprint_id']) = sprintFilter)) and ((assigneeFilter = 0) or (t['assignee_id'] = assigneeFilter)) and ((trimStr(search) = '') or containsText(t['search_blob'], trimStr(search))))) > col['wip_limit']) then 'wip-exceeded' else ''
+            ])}
+            onDragOver={procedure(e) begin
+              e.preventDefault();
+              if dropColId <> col['id'] then begin
+                dropColId := col['id'];
+              end;
+              if dropBeforeId <> 0 then begin
+                dropBeforeId := 0;
+              end;
+            end}
+            onDragLeave={procedure(e) begin
+              if e.currentTarget = e.target then begin
+                if dropColId = col['id'] then begin
+                  dropColId := 0;
+                end;
+              end;
+            end}
+            onDrop={procedure(e) begin
+              e.preventDefault();
+              let tid := dragId;
+              if (tid = 0) and e.dataTransfer then begin
+                tid := strtointdef(e.dataTransfer.getData('text/plain'), 0);
+              end;
+              dragId := 0;
+              dropColId := 0;
+              dropBeforeId := 0;
+              if tid > 0 then begin
+                let moving := find(board['tasks'], x => x['id'] = tid);
+                if moving then begin
+                  let moved := merge(moving, { column_id: col['id'] });
+                  let rest := filter(board['tasks'], x => x['id'] <> tid);
+                  board := merge(board, { tasks: push(rest, moved) });
+                end;
+                let res := moveTask(tid, col['id'], 0);
+                if res['ok'] then begin
+                  board := res['board'];
+                  if res['wipExceeded'] then begin
+                    toast := 'Moved to ' + str(res['columnName']) + ' — WIP limit exceeded (' + str(res['columnCount']) + '/' + str(res['wipLimit']) + ')!';
+                  end else begin
+                    toast := 'Updated card in ' + str(res['columnName']) + '.';
+                  end;
+                end else begin
+                  toast := coalesce(res['error'], 'Could not move task.');
+                end;
+              end;
+            end}
+          >
+            <div class="col-head">
+              <div class="row-gap">
+                <span class="dot" style={'background:' + str(col['color'])}></span>
+                <h2 class="col-title">{col['name']}</h2>
+                <span class={classes([
+                  'col-count',
+                  if (col['wip_limit'] > 0) and (count(filter(board['tasks'], t => (t['column_id'] = col['id']) and ((priorityFilter = 'ALL') or (t['priority'] = priorityFilter)) and ((sprintFilter = 'ALL') or ((sprintFilter = 'backlog') and (t['sprint_id'] = 0)) or ((sprintFilter = 'active') and (t['sprint_id'] = board['activeSprintId'])) or (str(t['sprint_id']) = sprintFilter)) and ((assigneeFilter = 0) or (t['assignee_id'] = assigneeFilter)) and ((trimStr(search) = '') or containsText(t['search_blob'], trimStr(search))))) > col['wip_limit']) then 'wip-warn' else ''
+                ])}>
+                  {count(filter(board['tasks'], t => (t['column_id'] = col['id']) and ((priorityFilter = 'ALL') or (t['priority'] = priorityFilter)) and ((sprintFilter = 'ALL') or ((sprintFilter = 'backlog') and (t['sprint_id'] = 0)) or ((sprintFilter = 'active') and (t['sprint_id'] = board['activeSprintId'])) or (str(t['sprint_id']) = sprintFilter)) and ((assigneeFilter = 0) or (t['assignee_id'] = assigneeFilter)) and ((trimStr(search) = '') or containsText(t['search_blob'], trimStr(search)))))}{if col['wip_limit'] > 0 then '/' + str(col['wip_limit']) else ''}
+                </span>
+              </div>
+              <div class="row-gap">
+                {LynIf(truthy(canManageColumns), (
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    title="Edit column & WIP limit"
+                    onClick={procedure begin
+                      colEditId := col['id'];
+                      colEditName := col['name'];
+                      colEditColor := col['color'];
+                      colEditWip := col['wip_limit'];
+                      colErr := '';
+                      colModalZ := z_index_next('modal');
+                      colModalOpen := true;
+                    end}
+                  >
+                    ✎
+                  </button>
+                ), LynNodeEmpty)}
+                <button
+                  type="button"
+                  class="icon-btn"
+                  title="Quick-add task"
+                  onClick={procedure begin
+                    quickColId := col['id'];
+                    quickTitle := '';
+                  end}
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            {LynIf(quickColId = col['id'], (
+              <form
+                class="quick-form"
+                onSubmit={procedure(e) begin
+                  e.preventDefault();
+                  if (trimStr(quickTitle) <> '') and (quickColId > 0) then begin
+                    let res := quickCreateTask(board['project']['id'], quickColId, quickTitle, board['activeSprintId']);
+                    if res['ok'] then begin
+                      quickTitle := '';
+                      quickColId := 0;
+                      board := res['board'];
+                      toast := 'Created ' + str(res['code']) + '.';
+                    end else begin
+                      toast := coalesce(res['error'], 'Could not create task.');
+                    end;
+                  end;
+                end}
+              >
+                <input
+                  type="text"
+                  class="quick-input"
+                  placeholder="Task title (Enter to add)..."
+                  value={quickTitle}
+                  onInput={procedure(e) begin quickTitle := e.target.value; end}
+                  required={True}
+                />
+                <div class="row-gap">
+                  <button type="submit" class="btn btn-sm btn-primary">Add</button>
+                  <button type="button" class="btn btn-sm btn-ghost" onClick={procedure begin quickColId := 0; end}>Cancel</button>
+                </div>
+              </form>
+            ), LynNodeEmpty)}
+
+            <div class="col-cards">
+              {if count(filter(board['tasks'], t => (t['column_id'] = col['id']) and ((priorityFilter = 'ALL') or (t['priority'] = priorityFilter)) and ((sprintFilter = 'ALL') or ((sprintFilter = 'backlog') and (t['sprint_id'] = 0)) or ((sprintFilter = 'active') and (t['sprint_id'] = board['activeSprintId'])) or (str(t['sprint_id']) = sprintFilter)) and ((assigneeFilter = 0) or (t['assignee_id'] = assigneeFilter)) and ((trimStr(search) = '') or containsText(t['search_blob'], trimStr(search))))) = 0 then
+                <div class="empty-col">Drop task here</div>
+              else null}
+
+              {map(filter(board['tasks'], t => (t['column_id'] = col['id']) and ((priorityFilter = 'ALL') or (t['priority'] = priorityFilter)) and ((sprintFilter = 'ALL') or ((sprintFilter = 'backlog') and (t['sprint_id'] = 0)) or ((sprintFilter = 'active') and (t['sprint_id'] = board['activeSprintId'])) or (str(t['sprint_id']) = sprintFilter)) and ((assigneeFilter = 0) or (t['assignee_id'] = assigneeFilter)) and ((trimStr(search) = '') or containsText(t['search_blob'], trimStr(search)))), task =>
+                <article
+                  key={task['id']}
+                  data-task-id={task['id']}
+                  draggable="true"
+                  class={classes([
+                    'task-card',
+                    'prio-border-' + str(task['priority']),
+                    if dragId = task['id'] then 'dragging' else '',
+                    if (dropBeforeId = task['id']) and (not (dragId = task['id'])) then 'drop-before' else ''
+                  ])}
+                  onDragStart={procedure(e) begin
+                    dragId := task['id'];
+                    if e.dataTransfer then begin
+                      e.dataTransfer.effectAllowed := 'move';
+                      e.dataTransfer.setData('text/plain', str(task['id']));
+                    end;
+                  end}
+                  onDragOver={procedure(e) begin
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if dropColId <> col['id'] then begin
+                      dropColId := col['id'];
+                    end;
+                    if dropBeforeId <> task['id'] then begin
+                      dropBeforeId := task['id'];
+                    end;
+                  end}
+                  onDrop={procedure(e) begin
+                    e.preventDefault();
+                    e.stopPropagation();
+                    let tid := dragId;
+                    if (tid = 0) and e.dataTransfer then begin
+                      tid := strtointdef(e.dataTransfer.getData('text/plain'), 0);
+                    end;
+                    dragId := 0;
+                    dropColId := 0;
+                    dropBeforeId := 0;
+                    if tid > 0 then begin
+                      let updated := map(board['tasks'], x => if x['id'] = tid then merge(x, { column_id: col['id'], position: task['position'] - 1 }) else x);
+                      board := merge(board, { tasks: sort(updated, (a, b) => a['position'] - b['position']) });
+                      let res := moveTask(tid, col['id'], task['id']);
+                      if res['ok'] then begin
+                        board := res['board'];
+                        if res['wipExceeded'] then begin
+                          toast := 'Moved to ' + str(res['columnName']) + ' — WIP limit exceeded (' + str(res['columnCount']) + '/' + str(res['wipLimit']) + ')!';
+                        end else begin
+                          toast := 'Updated card in ' + str(res['columnName']) + '.';
+                        end;
+                      end else begin
+                        toast := coalesce(res['error'], 'Could not reorder task.');
+                      end;
+                    end;
+                  end}
+                  onDragEnd={procedure begin
+                    dragId := 0;
+                    dropColId := 0;
+                    dropBeforeId := 0;
+                  end}
+                  onClick={procedure begin
+                    let d := getTaskDetail(task['id']);
+                    if d['ok'] then begin
+                      detailId := d['id'];
+                      detailCode := d['code'];
+                      detailTitle := d['title'];
+                      detailDesc := d['description'];
+                      detailColId := d['column_id'];
+                      detailSprintId := d['sprint_id'];
+                      detailPriority := d['priority'];
+                      detailType := d['type'];
+                      detailPts := d['story_points'];
+                      detailAssigneeId := d['assignee_id'];
+                      detailDue := d['due_date'];
+                      detailLabels := d['labels'];
+                      detailChecklist := d['checklist'];
+                      detailComments := d['comments'];
+                      detailAttachments := d['attachments'];
+                      newCheckText := '';
+                      newCommentText := '';
+                      detailErr := '';
+                      upErr := '';
+                      upLastFile := '';
+                      drawerZ := z_index_next('modal');
+                      drawerOpen := true;
+                    end else begin
+                      toast := coalesce(d['error'], 'Could not load task.');
+                    end;
+                  end}
+                >
+                  <div class="card-top">
+                    <span class="task-code">{task['code']}</span>
+                    <div class="row-gap">
+                      <span class={classes(['type-pill', 'type-' + str(task['type'])])}>{task['type_upper']}</span>
+                      <span class="pts-pill">{task['story_points']}pt</span>
+                    </div>
+                  </div>
+
+                  <h3 class="card-title">{task['title']}</h3>
+
+                  {if count(task['labels']) > 0 then
+                    <div class="label-row">
+                      {map(slice(task['labels'], 0, 3), lb =>
+                        <span key={lb} class="label-chip">{lb}</span>
+                      )}
+                    </div>
+                  else null}
+
+                  <div class="card-foot">
+                    <div class="card-meta">
+                      <span class={classes(['prio-dot', 'prio-' + str(task['priority'])])} title={task['priority']}></span>
+                      {if task['check_total'] > 0 then
+                        <span class={classes(['meta-tag', if task['check_done'] = task['check_total'] then 'meta-done' else ''])}>
+                          ☑ {task['check_done']}/{task['check_total']}
+                        </span>
+                      else null}
+                      {if task['comments_count'] > 0 then
+                        <span class="meta-tag">💬 {task['comments_count']}</span>
+                      else null}
+                      {if task['attachments_count'] > 0 then
+                        <span class="meta-tag">📎 {task['attachments_count']}</span>
+                      else null}
+                      {if truthy(task['due_date']) then
+                        <span class={classes(['meta-tag', if truthy(task['is_overdue']) and (not truthy(col['is_done'])) then 'meta-overdue' else ''])}>
+                          📅 {task['due_short']}
+                        </span>
+                      else null}
+                    </div>
+
+                    <div class="card-controls">
+                      {LynIf(col['prev_col_id'] > 0, (
+                        <button
+                          type="button"
+                          class="move-btn"
+                          title="Move to previous column"
+                          onClick={procedure(e) begin
+                            e.stopPropagation();
+                            let res := moveTask(task['id'], col['prev_col_id'], 0);
+                            if res['ok'] then begin
+                              board := res['board'];
+                              if res['wipExceeded'] then begin
+                                toast := 'Moved to ' + str(res['columnName']) + ' — WIP limit exceeded (' + str(res['columnCount']) + '/' + str(res['wipLimit']) + ')!';
+                              end else begin
+                                toast := 'Updated card in ' + str(res['columnName']) + '.';
+                              end;
+                            end else begin
+                              toast := coalesce(res['error'], 'Move failed.');
+                            end;
+                          end}
+                        >
+                          ←
+                        </button>
+                      ), LynNodeEmpty)}
+                      {LynIf(col['next_col_id'] > 0, (
+                        <button
+                          type="button"
+                          class="move-btn"
+                          title="Move to next column"
+                          onClick={procedure(e) begin
+                            e.stopPropagation();
+                            let res := moveTask(task['id'], col['next_col_id'], 0);
+                            if res['ok'] then begin
+                              board := res['board'];
+                              if res['wipExceeded'] then begin
+                                toast := 'Moved to ' + str(res['columnName']) + ' — WIP limit exceeded (' + str(res['columnCount']) + '/' + str(res['wipLimit']) + ')!';
+                              end else begin
+                                toast := 'Updated card in ' + str(res['columnName']) + '.';
+                              end;
+                            end else begin
+                              toast := coalesce(res['error'], 'Move failed.');
+                            end;
+                          end}
+                        >
+                          →
+                        </button>
+                      ), LynNodeEmpty)}
+                      <span class="mini-avatar" style={'background:' + str(task['assignee_color'])} title={task['assignee_name']}>
+                        {task['assignee_initials']}
+                      </span>
+                    </div>
+                  </div>
+                </article>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {LynIf(truthy(drawerOpen), (
+        <div
+          class="drawer-backdrop"
+          style={'z-index:' + str(drawerZ)}
+          onClick={procedure begin
+            z_index_release('modal');
+            drawerOpen := false;
+            detailErr := '';
+          end}
+          onKeyDown={procedure(e) begin
+            if e.key = 'Escape' then begin
+              z_index_release('modal');
+              drawerOpen := false;
+              detailErr := '';
+            end;
+          end}
+        >
+          <div class="drawer-panel" role="dialog" aria-modal="true" onClick={procedure(e) begin e.stopPropagation(); end}>
+            <div class="drawer-head">
+              <div class="row-gap">
+                <span class="proj-key-badge" style={'background:' + str(coalesce(board['project']['color'], '#6366f1'))}>
+                  {detailCode}
+                </span>
+                <h2>Edit Task</h2>
+              </div>
+              <button
+                type="button"
+                class="icon-btn"
+                onClick={procedure begin
+                  z_index_release('modal');
+                  drawerOpen := false;
+                  detailErr := '';
+                end}
+              >
+                ×
+              </button>
+            </div>
+
+            <div class="drawer-body">
+              <form
+                class="stack"
+                onSubmit={procedure(e) begin
+                  e.preventDefault();
+                  detailSaving := true;
+                  detailErr := '';
+                  let res := saveTaskDetail(
+                    detailId, detailTitle, detailDesc, detailColId, detailSprintId,
+                    detailPriority, detailType, detailPts, detailAssigneeId, detailDue, detailLabels
+                  );
+                  if res['ok'] then begin
+                    board := res['board'];
+                    toast := 'Saved ' + str(detailCode) + '.';
+                    z_index_release('modal');
+                    drawerOpen := false;
+                  end else begin
+                    detailErr := coalesce(res['error'], 'Save failed.');
+                  end;
+                  detailSaving := false;
+                end}
+              >
+                <label class="field">
+                  <span>Title</span>
+                  <input type="text" value={detailTitle} onInput={procedure(e) begin detailTitle := e.target.value; end} required={True} />
+                </label>
+
+                <label class="field">
+                  <span>Description</span>
+                  <textarea rows="3" value={detailDesc} onInput={procedure(e) begin detailDesc := e.target.value; end}>{detailDesc}</textarea>
+                </label>
+
+                <div class="form-grid-2">
+                  <label class="field">
+                    <span>Column</span>
+                    <select value={str(detailColId)} onChange={procedure(e) begin detailColId := strtointdef(e.target.value, 0); end}>
+                      {map(board['columns'], c =>
+                        <option key={c['id']} value={str(c['id'])} selected={detailColId = c['id']}>{c['name']}</option>
+                      )}
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Sprint</span>
+                    <select value={str(detailSprintId)} onChange={procedure(e) begin detailSprintId := strtointdef(e.target.value, 0); end}>
+                      <option value="0" selected={detailSprintId = 0}>Backlog (Unscheduled)</option>
+                      {map(board['sprints'], sp =>
+                        <option key={sp['id']} value={str(sp['id'])} selected={detailSprintId = sp['id']}>{sp['name']}</option>
+                      )}
+                    </select>
+                  </label>
+                </div>
+
+                <div class="form-grid-3">
+                  <label class="field">
+                    <span>Priority</span>
+                    <select value={detailPriority} onChange={procedure(e) begin detailPriority := e.target.value; end}>
+                      <option value="urgent" selected={detailPriority = 'urgent'}>Urgent</option>
+                      <option value="high" selected={detailPriority = 'high'}>High</option>
+                      <option value="medium" selected={detailPriority = 'medium'}>Medium</option>
+                      <option value="low" selected={detailPriority = 'low'}>Low</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Type</span>
+                    <select value={detailType} onChange={procedure(e) begin detailType := e.target.value; end}>
+                      <option value="feature" selected={detailType = 'feature'}>Feature</option>
+                      <option value="bug" selected={detailType = 'bug'}>Bug</option>
+                      <option value="chore" selected={detailType = 'chore'}>Chore</option>
+                      <option value="spike" selected={detailType = 'spike'}>Spike</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Points</span>
+                    <input type="number" min="0" max="40" value={str(detailPts)} onInput={procedure(e) begin detailPts := strtointdef(e.target.value, 0); end} />
+                  </label>
+                </div>
+
+                <div class="form-grid-2">
+                  <label class="field">
+                    <span>Assignee</span>
+                    <select value={str(detailAssigneeId)} onChange={procedure(e) begin detailAssigneeId := strtointdef(e.target.value, 0); end}>
+                      <option value="0" selected={detailAssigneeId = 0}>Unassigned</option>
+                      {map(board['users'], u =>
+                        <option key={u['id']} value={str(u['id'])} selected={detailAssigneeId = u['id']}>{u['name']}</option>
+                      )}
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Due Date</span>
+                    <input type="date" value={detailDue} onInput={procedure(e) begin detailDue := e.target.value; end} />
+                  </label>
+                </div>
+
+                <label class="field">
+                  <span>Labels (comma-separated)</span>
+                  <input type="text" value={detailLabels} onInput={procedure(e) begin detailLabels := e.target.value; end} placeholder="kanban, backend, ux" />
+                </label>
+
+                {if truthy(detailErr) then <div class="alert alert-danger">{detailErr}</div> else null}
+
+                <div class="row-between">
+                  {LynIf(truthy(canDeleteTasks), (
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      onClick={procedure begin
+                        if detailId > 0 then begin
+                          let res := deleteKanbanTask(detailId);
+                          if res['ok'] then begin
+                            board := res['board'];
+                            toast := 'Deleted ' + str(detailCode) + '.';
+                            z_index_release('modal');
+                            drawerOpen := false;
+                          end else begin
+                            detailErr := coalesce(res['error'], 'Delete failed.');
+                          end;
+                        end;
+                      end}
+                    >
+                      Delete Task
+                    </button>
+                  ), (<span></span>))}
+                  <button permission="tasks.edit" type="submit" class="btn btn-primary" disabled={detailSaving}>
+                    {if detailSaving then 'Saving...' else 'Save Changes'}
+                  </button>
+                </div>
+              </form>
+
+              <hr class="sep" />
+
+              <section class="drawer-section">
+                <h3>Subtask Checklist ({count(detailChecklist)})</h3>
+                <div class="checklist">
+                  {map(detailChecklist, (item, idx) =>
+                    <div key={idx} class="row-between">
+                      <label class={classes(['check-row', if truthy(item['done']) then 'done' else ''])} style="flex:1">
+                        <input
+                          type="checkbox"
+                          checked={truthy(item['done'])}
+                          onChange={procedure begin
+                            let res := toggleChecklistItem(detailId, idx);
+                            if res['ok'] then begin
+                              detailChecklist := res['checklist'];
+                              board := res['board'];
+                            end;
+                          end}
+                        />
+                        <span>{item['text']}</span>
+                      </label>
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        title="Delete subtask"
+                        onClick={procedure begin
+                          let res := deleteChecklistItem(detailId, idx);
+                          if res['ok'] then begin
+                            detailChecklist := res['checklist'];
+                            board := res['board'];
+                          end;
+                        end}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <form
+                  class="inline-form"
+                  onSubmit={procedure(e) begin
+                    e.preventDefault();
+                    if trimStr(newCheckText) <> '' then begin
+                      let res := addChecklistItem(detailId, newCheckText);
+                      if res['ok'] then begin
+                        detailChecklist := res['checklist'];
+                        board := res['board'];
+                        newCheckText := '';
+                      end else begin
+                        detailErr := coalesce(res['error'], 'Could not add subtask.');
+                      end;
+                    end;
+                  end}
+                >
+                  <input
+                    type="text"
+                    placeholder="Add subtask..."
+                    value={newCheckText}
+                    onInput={procedure(e) begin newCheckText := e.target.value; end}
+                  />
+                  <button type="submit" class="btn btn-sm btn-ghost">Add</button>
+                </form>
+              </section>
+
+              <hr class="sep" />
+
+              <section class="drawer-section">
+                <div class="row-between">
+                  <h3>Attachments ({count(detailAttachments)})</h3>
+                  <span class="small muted">Multipart upload + live progress</span>
+                </div>
+                <div class="upload-box">
+                  <input
+                    type="file"
+                    disabled={upLoading}
+                    onChange={procedure(e) begin
+                      if e.target.files and e.target.files[0] then begin
+                        upLoading := true;
+                        upErr := '';
+                        upProgress := 35;
+                        let fd := new FormData();
+                        fd.append('file', e.target.files[0]);
+                        let resp := await fetch('/api/tasks/' + str(detailId) + '/attachments', { method: 'POST', body: fd });
+                        upProgress := 100;
+                        if resp.ok then begin
+                          let att := await resp.json();
+                          upLastFile := att['file_name'];
+                          let d := getTaskDetail(detailId);
+                          if d['ok'] then begin
+                            detailAttachments := d['attachments'];
+                          end;
+                          board := loadKanbanBoard(projCode);
+                          toast := 'Uploaded ' + str(att['file_name']) + '.';
+                        end else begin
+                          upErr := 'Upload failed (HTTP ' + str(resp.status) + ').';
+                        end;
+                        upLoading := false;
+                        e.target.value := '';
+                      end;
+                    end}
+                  />
+                  {if upLoading then
+                    <div class="progress-track">
+                      <div class="progress-fill" style={'width:' + str(upProgress) + '%'}></div>
+                    </div>
+                  else null}
+                  {if truthy(upLastFile) then
+                    <div class="small ok-text">Uploaded {upLastFile} (100%)</div>
+                  else null}
+                  {if truthy(upErr) then <div class="alert alert-danger">{upErr}</div> else null}
+                </div>
+                {if count(detailAttachments) > 0 then
+                  <div class="att-list">
+                    {map(detailAttachments, a =>
+                      <a key={a['id']} href={a['download_url']} class="att-item" data-reload="true">
+                        <span>📎 {a['file_name']}</span>
+                        <span class="small muted">{a['size_kb']} KB</span>
+                      </a>
+                    )}
+                  </div>
+                else <div class="small muted">No files attached yet.</div>}
+              </section>
+
+              <hr class="sep" />
+
+              <section class="drawer-section">
+                <h3>Discussion ({count(detailComments)})</h3>
+                <div class="comment-list">
+                  {map(detailComments, c =>
+                    <div key={c['id']} class="comment-card">
+                      <div class="row-between small">
+                        <strong>{c['author']}</strong>
+                        <span class="muted">{c['at']}</span>
+                      </div>
+                      <p>{c['body']}</p>
+                    </div>
+                  )}
+                </div>
+                <form
+                  class="inline-form"
+                  onSubmit={procedure(e) begin
+                    e.preventDefault();
+                    if trimStr(newCommentText) <> '' then begin
+                      let res := addTaskComment(detailId, newCommentText);
+                      if res['ok'] then begin
+                        detailComments := res['comments'];
+                        board := res['board'];
+                        newCommentText := '';
+                      end else begin
+                        detailErr := coalesce(res['error'], 'Could not post comment.');
+                      end;
+                    end;
+                  end}
+                >
+                  <input
+                    type="text"
+                    placeholder="Write a comment..."
+                    value={newCommentText}
+                    onInput={procedure(e) begin newCommentText := e.target.value; end}
+                  />
+                  <button type="submit" class="btn btn-sm btn-primary">Post</button>
+                </form>
+              </section>
+            </div>
+          </div>
+        </div>
+      ), LynNodeEmpty)}
+
+      {LynIf(truthy(colModalOpen), (
+        <div
+          class="modal-backdrop"
+          style={'z-index:' + str(colModalZ)}
+          onClick={procedure begin
+            z_index_release('modal');
+            colModalOpen := false;
+          end}
+        >
+          <div class="modal-card" role="dialog" aria-modal="true" onClick={procedure(e) begin e.stopPropagation(); end}>
+            <div class="modal-head">
+              <h2>{if colEditId > 0 then 'Edit Column' else 'Add Board Column'}</h2>
+              <button
+                type="button"
+                class="icon-btn"
+                onClick={procedure begin
+                  z_index_release('modal');
+                  colModalOpen := false;
+                end}
+              >
+                ×
+              </button>
+            </div>
+            <form
+              class="stack"
+              onSubmit={procedure(e) begin
+                e.preventDefault();
+                colErr := '';
+                let res := saveBoardColumn(board['project']['id'], colEditId, colEditName, colEditColor, colEditWip);
+                if res['ok'] then begin
+                  board := res['board'];
+                  if colEditId > 0 then begin
+                    toast := 'Column updated.';
+                  end else begin
+                    toast := 'Column added to board.';
+                  end;
+                  z_index_release('modal');
+                  colModalOpen := false;
+                end else begin
+                  colErr := coalesce(res['error'], 'Could not save column.');
+                end;
+              end}
+            >
+              <label class="field">
+                <span>Column Name</span>
+                <input type="text" value={colEditName} onInput={procedure(e) begin colEditName := e.target.value; end} placeholder="e.g. QA Testing" required={True} />
+              </label>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>Accent Color</span>
+                  <input type="color" value={colEditColor} onInput={procedure(e) begin colEditColor := e.target.value; end} />
+                </label>
+                <label class="field">
+                  <span>WIP Limit (0 = unlimited)</span>
+                  <input type="number" min="0" max="50" value={str(colEditWip)} onInput={procedure(e) begin colEditWip := strtointdef(e.target.value, 0); end} />
+                </label>
+              </div>
+              {if truthy(colErr) then <div class="alert alert-danger">{colErr}</div> else null}
+              <div class="row-between">
+                <button
+                  type="button"
+                  class="btn btn-ghost"
+                  onClick={procedure begin
+                    z_index_release('modal');
+                    colModalOpen := false;
+                  end}
+                >
+                  Cancel
+                </button>
+                <button type="submit" class="btn btn-primary">
+                  {if colEditId > 0 then 'Save Column' else 'Create Column'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ), LynNodeEmpty)}
+    </div>
+  );
+end;

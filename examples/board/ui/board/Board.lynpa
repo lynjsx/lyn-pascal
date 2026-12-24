@@ -1,0 +1,165 @@
+// @Unit('board_main')
+uses board_team;
+
+// @Component
+function Board(props: TLynVal): TLynNode;
+var
+  tasks, sortBy, hideDone, draft, nextId, openIds, ticks, team, initials: TLynVal;
+begin
+  team := props['team'];
+  initials := props['initials'];
+  tasks := state(props['initial']);
+  sortBy := state('added');
+  hideDone := state(False);
+  draft := state('');
+  nextId := state(count(props['initial']) + 1);
+  openIds := state(LynArr);
+  ticks := state(LynObj);
+
+  Result := (
+    <section class="board">
+      <header>
+        <h1>Sprint board</h1>
+        <span class="pill plain">{count(filter(tasks, t => not t['done']))} open</span>
+        <span class="pill big">{sum(map(filter(tasks, t => not t['done']), t => t['points']))} pts left</span>
+      </header>
+
+      <div class="toolbar">
+        <span>Sort:</span>
+        <button
+          class={if sortBy = 'added' then 'on' else ''}
+          onClick={procedure begin
+            sortBy := 'added';
+            tasks := sort(tasks, (a, b) => a['id'] - b['id']);
+          end}
+        >Added</button>
+        <button
+          class={if sortBy = 'points' then 'on' else ''}
+          onClick={procedure begin
+            sortBy := 'points';
+            tasks := sort(tasks, (a, b) => b['points'] - a['points']);
+          end}
+        >Points</button>
+        <button
+          class={if sortBy = 'title' then 'on' else ''}
+          onClick={procedure begin
+            sortBy := 'title';
+            tasks := sort(tasks, (a, b) => if lower(a['title']) < lower(b['title']) then -1 else if lower(a['title']) > lower(b['title']) then 1 else 0);
+          end}
+        >Title</button>
+        <label>
+          <input type="checkbox" checked={hideDone} onChange={procedure begin hideDone := not hideDone; end} />
+          {' '}Hide done
+        </label>
+      </div>
+
+      <ul class="tasks">
+        {map(filter(tasks, t => (not hideDone) or (not t['done'])), t =>
+          <li key={t['id']} class={if t['done'] then 'card done' else 'card'}>
+            <div class="row">
+              <input
+                type="checkbox"
+                checked={t['done']}
+                onChange={procedure begin
+                  tasks := map(tasks, x => if x['id'] = t['id'] then merge(x, { done: not x['done'] }) else x);
+                end}
+              />
+              <button
+                class="title"
+                onClick={procedure begin
+                  if includes(openIds, t['id']) then begin
+                    openIds := filter(openIds, oid => oid <> t['id']);
+                  end else begin
+                    openIds := push(openIds, t['id']);
+                  end;
+                end}
+              >
+                {if includes(openIds, t['id']) then '▾ ' else '▸ '}{t['title']}
+              </button>
+              <span class={if t['points'] >= 5 then 'pill big' else 'pill plain'}>
+                {if t['points'] = 1 then '1 pt' else t['points'] + ' pts'}
+              </span>
+              <button
+                class="avatar-button"
+                title="Reassign"
+                onClick={procedure begin
+                  tasks := map(tasks, x => if x['id'] = t['id'] then merge(x, { owner: (x['owner'] mod 4) + 1 }) else x);
+                end}
+              >
+                <span class="avatar" title={coalesce(team[str(t['owner'])], 'Nobody')}>
+                  {coalesce(initials[str(t['owner'])], '?')}
+                </span>
+              </button>
+              <button
+                class="remove"
+                title="Remove"
+                onClick={procedure begin
+                  tasks := filter(tasks, x => x['id'] <> t['id']);
+                end}
+              >×</button>
+            </div>
+            {if count(t['steps']) > 0 then
+              <div class="checklist">
+                <span class={if count(filter(t['steps'], (st, si) => ticks[str(t['id'] + ':' + si)])) = count(t['steps']) then 'progress all' else 'progress'}>
+                  {count(filter(t['steps'], (st, si) => ticks[str(t['id'] + ':' + si)]))}/{count(t['steps'])}
+                </span>
+                {map(t['steps'], (step, idx) =>
+                  <label key={idx} class={if ticks[str(t['id'] + ':' + idx)] then 'ticked' else ''}>
+                    <input
+                      type="checkbox"
+                      checked={truthy(ticks[str(t['id'] + ':' + idx)])}
+                      onChange={procedure begin
+                        let k := t['id'] + ':' + idx;
+                        let nxt := merge(ticks, {});
+                        nxt[k] := not truthy(ticks[k]);
+                        ticks := nxt;
+                      end}
+                    />
+                    {step}
+                  </label>
+                )}
+              </div>
+            else null}
+            {if includes(openIds, t['id']) then
+              <div class="details">
+                <p>{if t['notes'] = '' then 'No notes.' else t['notes']}</p>
+                <p class="owner">Owner: {coalesce(team[str(t['owner'])], 'Nobody')} (click the initials to reassign)</p>
+              </div>
+            else null}
+          </li>
+        )}
+      </ul>
+
+      {if count(filter(tasks, t => (not hideDone) or (not t['done']))) = 0 then
+        <p class="empty">{if hideDone then 'Everything is done.' else 'No tasks yet.'}</p>
+      else null}
+
+      <div class="add">
+        <input
+          placeholder="New task"
+          value={draft}
+          onInput={procedure(e) begin draft := e.target.value; end}
+        />
+        <button
+          disabled={trimStr(draft) = ''}
+          onClick={procedure begin
+            let trimmed := trimStr(draft);
+            if trimmed <> '' then begin
+              tasks := push(tasks, {
+                id: nextId,
+                title: trimmed,
+                points: 2,
+                owner: (nextId mod 4) + 1,
+                done: false,
+                notes: '',
+                steps: ['Plan', 'Build', 'Review']
+              });
+              nextId := nextId + 1;
+              draft := '';
+            end;
+          end}
+        >Add</button>
+      </div>
+    </section>
+  );
+end;

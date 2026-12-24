@@ -1,0 +1,17 @@
+uses coop_store, coop_auth, coop_shell, coop_raffles;
+
+// @Page('/raffles')
+function Raffles(props: TLynVal): TLynNode;
+var
+  m, data, badges: TLynVal;
+begin
+  m := CoopPageMember;
+  data := CoopGetRafflesData(m.GetInt('id'));
+  badges := CoopGetNavBadges(m.GetInt('id'));
+
+  Result := (
+    <Shell title="Cooperative Raffle Draws" subtitle="Member appreciation campaigns, ticket issuance & live prize draws" activePath="/raffles" member={data['actor']} badges={badges}>
+      <RafflesPortal initial={data} />
+    </Shell>
+  );
+end;

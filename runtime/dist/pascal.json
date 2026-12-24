@@ -1,0 +1,429 @@
+{
+ "params": "{php}",
+ "helpers": {
+  "isMap": "function isMap(n){return!(null===n||\"object\"!=typeof n||Array.isArray(n)||\"function\"==typeof Node&&n instanceof Node)}",
+  "toArr": "function toArr(r){return Array.isArray(r)?r:isMap(r)?php.ownKeys(r).map(a=>r[a]):[]}",
+  "toStr": "function toStr(e){return null==e?\"\":\"string\"==typeof e?e:\"number\"==typeof e?Number.isFinite(e)?String(0===e?0:e):\"\":\"boolean\"==typeof e?e?\"true\":\"false\":e instanceof Error?e.message:\"object\"==typeof e?php.json(e):String(e)}",
+  "readNum": "function readNum(e){if(\"number\"==typeof e)return Number.isFinite(e)?e:null;if(\"boolean\"==typeof e)return e?1:0;if(\"string\"!=typeof e)return null;const r=e.replace(/^[\\x00-\\x20]+|[\\x00-\\x20]+$/g,\"\");return/^[-+]?(\\d+\\.?\\d*|\\.\\d+)(e[-+]?\\d+)?$/i.test(r)&&Number.isFinite(Number(r))?Number(r):null}",
+  "toNum": "function toNum(n,u){const o=readNum(n);return null===o?void 0===u?0:u:o}",
+  "toInt": "function toInt(n,t){const u=readNum(n);return null===u?void 0===t?0:t:Math.trunc(u)||0}",
+  "isAscii": "function isAscii(i){return!/[^\\x00-\\x7f]/.test(i)}",
+  "bytes": "function bytes(e){return(new TextEncoder).encode(e)}",
+  "lowAscii": "function lowAscii(e){return e.replace(/[A-Z]+/g,e=>e.toLowerCase())}",
+  "cmpText": "function cmpText(t,e){if(t===e)return 0;if(isAscii(t)&&isAscii(e))return t<e?-1:1;const n=bytes(t),i=bytes(e);for(let t=0;t<n.length&&t<i.length;t++)if(n[t]!==i[t])return n[t]<i[t]?-1:1;return n.length<i.length?-1:1}",
+  "cmp": "function cmp(t,n){if(\"string\"==typeof t&&\"string\"==typeof n)return cmpText(t,n);const o=toNum(t),r=toNum(n);return o<r?-1:o>r?1:0}",
+  "group": "function group(r){return r.replace(/\\B(?=(\\d{3})+(?!\\d))/g,\",\")}",
+  "fixed": "function fixed(t,e){const n=/^(\\d+)(?:\\.(\\d+))?(?:e([-+]\\d+))?$/.exec(String(Math.abs(t)));let c=n[1],l=n[2]||\"\";const s=Number(n[3]||0);s>0?(l=l.padEnd(s,\"0\"),c+=l.slice(0,s),l=l.slice(s)):s<0&&(l=c.padStart(1-s,\"0\").slice(- -s)+l,c=\"0\");const d=l.length>e&&l.charCodeAt(e)>=53;let i=c+l.slice(0,e).padEnd(e,\"0\");d&&(i=String(BigInt(i)+1n).padStart(i.length,\"0\"));const a=e>0?i.slice(0,i.length-e)+\".\"+i.slice(i.length-e):i;return(t<0&&/[1-9]/.test(a)?\"-\":\"\")+a}",
+  "layers": "function layers(){return window.__LYN_Z__=window.__LYN_Z__||{}}"
+ },
+ "functions": {
+  "at": "at(r,l){if(null==r)return null;if(\"string\"==typeof r)return null;if(Array.isArray(r)){const n=\"number\"==typeof l?l:readNum(l);return null!==n&&n>=0&&n<r.length&&void 0!==r[n]?r[n]:null}return Object.prototype.hasOwnProperty.call(r,l)&&void 0!==r[l]?r[l]:null}",
+  "elem": "elem(r,e){const l=toArr(r);return e>=0&&e<l.length&&void 0!==l[e]?l[e]:null}",
+  "put": "put(e,r,l){if(null===e||\"object\"!=typeof e)throw new Error(\"Only a list or a map can get a value under a key\");if(Array.isArray(e)){const a=readNum(r);if(null===a||a<0||a>e.length+1e5)throw new Error('A list has no place \"'+r+'\"');for(;e.length<a;)e.push(null);e[a]=l}else php.setKey(e,r,l)}",
+  "add": "add:(t,o)=>\"number\"==typeof t&&\"number\"==typeof o?t+o:\"string\"==typeof t||\"string\"==typeof o||null!==t&&\"object\"==typeof t||null!==o&&\"object\"==typeof o?toStr(t)+toStr(o):toNum(t)+toNum(o)",
+  "sub": "sub:(o,u)=>toNum(o)-toNum(u)",
+  "mul": "mul:(m,o)=>toNum(m)*toNum(o)",
+  "div": "div(o,t){const r=toNum(t);return 0===r?0:toNum(o)/r}",
+  "idiv": "idiv(t,n){const o=toInt(n);return 0===o?0:Math.trunc(toInt(t)/o)||0}",
+  "mod": "mod(t,o){const n=toInt(o);return 0===n?0:toInt(t)%n||0}",
+  "neg": "neg:o=>0-toNum(o)",
+  "eq": "eq(o,e){const t=null==o,l=null==e;return t||l?t&&l:\"boolean\"==typeof o||\"boolean\"==typeof e?php.bool(o)===php.bool(e):\"number\"==typeof o&&\"number\"==typeof e?o===e:toStr(o)===toStr(e)}",
+  "lt": "lt:(a,c)=>cmp(a,c)<0",
+  "gt": "gt:(a,c)=>cmp(a,c)>0",
+  "le": "le:(a,c)=>cmp(a,c)<=0",
+  "ge": "ge:(a,c)=>cmp(a,c)>=0",
+  "isin": "isin:(o,r)=>toArr(r).some(r=>pas.eq(r,o))",
+  "nullor": "nullor:(l,o)=>l??o()",
+  "bool": "bool:o=>php.bool(o)",
+  "show": "show:o=>\"number\"==typeof o?toStr(o):o",
+  "truthy": "truthy:o=>php.bool(o)",
+  "str": "str:r=>toStr(r)",
+  "num": "num:(m,o)=>toNum(m,o)",
+  "asint": "asint:(n,o)=>null==n?void 0===o?0:o:toInt(n,o)",
+  "asstr": "asstr:(o,r)=>null==o?void 0===r?\"\":r:toStr(o)",
+  "inttostr": "inttostr:t=>toStr(toInt(t))",
+  "strtoint": "strtoint:t=>toInt(t)",
+  "strtointdef": "strtointdef:(t,o)=>toInt(t,o)",
+  "floattostr": "floattostr(e){const t=Number(toNum(e).toPrecision(15)),o=Math.abs(t);return 0===o||o>=1e-4&&o<1e15?toStr(t):t.toExponential().replace(\"e+\",\"E\").replace(\"e\",\"E\")}",
+  "strtofloat": "strtofloat:o=>toNum(o)",
+  "strtofloatdef": "strtofloatdef:(o,t)=>toNum(o,t)",
+  "booltostr": "booltostr:o=>php.bool(o)?\"true\":\"false\"",
+  "coalesce": "coalesce:(l,a)=>null==l||\"\"===l?a:l",
+  "length": "length:t=>null==t?0:\"string\"==typeof t?isAscii(t)?t.length:bytes(t).length:\"object\"==typeof t?toArr(t).length:0",
+  "count": "count:a=>pas.length(a)",
+  "copy": "copy(t,e,o){const c=toStr(t),i=toInt(e,1),s=Math.max(i,1)-1,a=void 0===o?1/0:Math.max(0,toInt(o));return isAscii(c)?c.slice(s,s+a):(new TextDecoder).decode(bytes(c).slice(s,s+a))}",
+  "pos": "pos(t,o){const r=toStr(o),e=toStr(t),n=\"\"===e?-1:r.indexOf(e);return n<0?0:pas.length(r.slice(0,n))+1}",
+  "lowercase": "lowercase:o=>lowAscii(toStr(o))",
+  "lower": "lower:o=>lowAscii(toStr(o))",
+  "uppercase": "uppercase:e=>toStr(e).replace(/[a-z]+/g,e=>e.toUpperCase())",
+  "upper": "upper:p=>pas.uppercase(p)",
+  "trim": "trim:r=>toStr(r).replace(/^[\\x00-\\x20]+|[\\x00-\\x20]+$/g,\"\")",
+  "trimstr": "trimstr:r=>pas.trim(r)",
+  "trimleft": "trimleft:r=>toStr(r).replace(/^[\\x00-\\x20]+/,\"\")",
+  "trimright": "trimright:r=>toStr(r).replace(/[\\x00-\\x20]+$/,\"\")",
+  "stringreplace": "stringreplace(e,r,t,o){const a=toStr(r);if(\"\"===a)return toStr(e);const l=void 0===o?\"all\":toStr(o),c=a.replace(/[.*+?^${}()|[\\]\\\\]/g,\"\\\\$&\").replace(/[a-z]/gi,e=>l.includes(\"case\")?`[${e.toLowerCase()}${e.toUpperCase()}]`:e);return toStr(e).replace(new RegExp(c,l.includes(\"all\")?\"g\":\"\"),()=>toStr(t))}",
+  "splitstring": "splitstring(t,r){const o=toStr(t),i=void 0===r?\",\":toStr(r);return\"\"===o?[]:\"\"===i?[o]:o.split(i)}",
+  "join": "join:(o,r)=>toArr(o).map(toStr).join(void 0===r?\",\":toStr(r))",
+  "containsstr": "containsstr:(t,o)=>\"\"!==toStr(o)&&toStr(t).includes(toStr(o))",
+  "containstext": "containstext:(t,o)=>\"\"!==toStr(o)&&lowAscii(toStr(t)).includes(lowAscii(toStr(o)))",
+  "startswith": "startswith:(t,r)=>toStr(t).startsWith(toStr(r))",
+  "endswith": "endswith:(t,o)=>toStr(t).endsWith(toStr(o))",
+  "formatfloat": "formatfloat(e,t){const l=/^([^#0.,]*)([#0.,]+)([^]*)$/.exec(toStr(e).split(\";\")[0]),r=toNum(t);if(!l)return toStr(e);const s=l[2].indexOf(\".\"),a=s<0?l[2]:l[2].slice(0,s),c=(s<0?\"\":l[2].slice(s+1)).replace(/,/g,\"\"),n=c.lastIndexOf(\"0\")+1;let[i,o=\"\"]=fixed(Math.abs(r),c.length).split(\".\");for(;o.length>n&&o.endsWith(\"0\");)o=o.slice(0,-1);return i=i.padStart(a.replace(/[^0]/g,\"\").length,\"0\"),\"0\"!==i||a.includes(\"0\")||(i=\"\"),a.includes(\",\")&&(i=group(i)),(r<0&&/[1-9]/.test(i+o)?\"-\":\"\")+l[1].replace(/[\"']/g,\"\")+i+(\"\"===o?\"\":\".\"+o)+l[3].replace(/[\"']/g,\"\")}",
+  "formatmoney": "formatmoney:a=>pas.formatfloat(\"#,##0.00\",a)",
+  "format": "format(t,e){const r=toArr(e);let o=0;return toStr(t).replace(/%(?:(%)|(-?)(\\d*)(?:\\.(\\d+))?([sdufnx]))/gi,(t,e,s,a,n,i)=>{if(e)return\"%\";const p=o<r.length?r[o++]:null,u=i.toLowerCase();let l;if(\"s\"===u)l=void 0===n?toStr(p):pas.copy(p,1,Number(n));else if(\"d\"===u||\"u\"===u){const t=toInt(p);l=String(Math.abs(t)),void 0!==n&&(l=l.padStart(Number(n),\"0\")),t<0&&(l=\"-\"+l)}else if(\"x\"===u)l=toInt(p).toString(16).toUpperCase().padStart(Number(n||0),\"0\");else if(l=fixed(toNum(p),void 0===n?2:Number(n)),\"n\"===u){const[t,e]=l.replace(\"-\",\"\").split(\".\");l=(l.startsWith(\"-\")?\"-\":\"\")+group(t)+(void 0===e?\"\":\".\"+e)}const d=Number(a||0)-pas.length(l);return d<=0?l:s?l+\" \".repeat(d):\" \".repeat(d)+l})}",
+  "urlencode": "urlencode:o=>encodeURIComponent(toStr(o).toWellFormed?toStr(o).toWellFormed():toStr(o)).replace(/[!'()*]/g,o=>\"%\"+o.charCodeAt(0).toString(16).toUpperCase())",
+  "encodeuricomponent": "encodeuricomponent:e=>pas.urlencode(e)",
+  "round": "round(o){const r=toNum(o),t=Math.floor(r),n=r-t;return(.5===n?t%2==0?t:t+1:n<.5?t:t+1)||0}",
+  "trunc": "trunc:t=>Math.trunc(toNum(t))||0",
+  "abs": "abs:a=>Math.abs(toNum(a))",
+  "ceil": "ceil:a=>Math.ceil(toNum(a))||0",
+  "floor": "floor:o=>Math.floor(toNum(o))||0",
+  "min": "min:(m,o)=>Math.min(toNum(m),toNum(o))",
+  "max": "max:(a,m)=>Math.max(toNum(a),toNum(m))",
+  "sum": "sum:r=>toArr(r).reduce((r,o)=>r+toNum(o),0)",
+  "get": "get(t,a,o){const r=pas.at(t,a);return isMap(t)&&!Object.prototype.hasOwnProperty.call(t,a)?void 0===o?null:o:r}",
+  "haskey": "haskey:(a,e)=>isMap(a)&&Object.prototype.hasOwnProperty.call(a,e)",
+  "keys": "keys:p=>isMap(p)?php.ownKeys(p):[]",
+  "values": "values:r=>[...toArr(r)]",
+  "entries": "entries:e=>isMap(e)?php.ownKeys(e).map(a=>({key:a,value:e[a]})):[]",
+  "merge": "merge(o,e){const r={};for(const s of[o,e])if(isMap(s))for(const o of php.ownKeys(s))php.setKey(r,o,s[o]);return r}",
+  "map": "map:(a,r)=>toArr(a).map((a,m)=>r(a,m))",
+  "filter": "filter:(r,o)=>toArr(r).filter((r,l)=>php.bool(o(r,l)))",
+  "find": "find(o,n){const r=toArr(o).find((o,r)=>php.bool(n(o,r)));return void 0===r?null:r}",
+  "some": "some:(o,r)=>toArr(o).some((o,e)=>php.bool(r(o,e)))",
+  "every": "every:(r,e)=>toArr(r).every((r,o)=>php.bool(e(r,o)))",
+  "sort": "sort:(o,r)=>[...toArr(o)].sort(r?(o,t)=>{const e=r(o,t);return\"boolean\"==typeof e?e?-1:r(t,o)?1:0:toNum(e)}:cmp)",
+  "reverse": "reverse:r=>[...toArr(r)].reverse()",
+  "push": "push:(r,a)=>[...Array.isArray(r)?r:[],a]",
+  "slice": "slice(t,n,o){const e=toArr(t),r=toInt(n),l=void 0===o?-1:toInt(o);return e.slice(r<0?Math.max(0,e.length+r):r,l<0?e.length:l)}",
+  "concat": "concat:(r,o)=>[...toArr(r),...toArr(o)]",
+  "includes": "includes:(s,r)=>\"string\"==typeof s?pas.containsstr(s,r):Array.isArray(s)&&s.some(s=>pas.eq(s,r))",
+  "range": "range(t,n){const o=[];for(let r=toInt(t),a=Math.min(toInt(n),r+99999);r<=a;r++)o.push(r);return o}",
+  "json_encode": "json_encode:o=>php.json(void 0===o?null:o)",
+  "json_decode": "json_decode(r){try{return php.parseJson(toStr(r))}catch{return null}}",
+  "classes": "classes(...o){const s=[],p=o=>{if(php.bool(o)&&!0!==o)if(Array.isArray(o))2!==o.length||\"string\"!=typeof o[0]||null!=o[1]&&!/^(boolean|number)$/.test(typeof o[1])?o.forEach(p):php.bool(o[1])&&p(o[0]);else if(isMap(o))for(const s of php.ownKeys(o))php.bool(o[s])&&p(s);else\"\"!==pas.trim(o)&&s.push(pas.trim(o))};return o.forEach(p),s.join(\" \")}",
+  "z_index": "z_index:o=>({base:0,dropdown:100,sticky:200,drawer:300,modal:400,popover:500,toast:600,tooltip:700}[void 0===o?\"modal\":o]??400)",
+  "z_index_next": "z_index_next(e){const n=void 0===e?\"modal\":e,a=layers();return a[n]=(a[n]||pas.z_index(n))+1}",
+  "z_index_current": "z_index_current:a=>layers()[void 0===a?\"modal\":a]||pas.z_index(a)",
+  "z_index_release": "z_index_release(e){const r=void 0===e?\"modal\":e,a=layers();return a[r]>pas.z_index(r)&&a[r]--,pas.z_index_current(r)}",
+  "e_value": "e_value:a=>a&&a.target&&void 0!==a.target.value?a.target.value:\"\"",
+  "e_checked": "e_checked:e=>Boolean(e&&e.target&&e.target.checked)",
+  "e_prevent": "e_prevent:e=>(e&&\"function\"==typeof e.preventDefault&&e.preventDefault(),null)",
+  "e_key": "e_key:e=>e&&e.key||\"\"",
+  "call": "call:(l,a,...n)=>\"function\"==typeof l?l.apply(a,n):null",
+  "keep": "keep(e,t){const n=window.__LYN_KEEP__=window.__LYN_KEEP__||new Map,_=e+\".\"+t;let l=n.get(_);const o=document.querySelector('[data-lyn-k=\"'+_+'\"]');return o&&o!==l&&(l=o,\"TEMPLATE\"===o.tagName&&(l=o.content.firstElementChild,o.remove(),queueMicrotask(()=>__lyn.hydrateAll())),n.set(_,l)),l||null}"
+ },
+ "needs": {
+  "isMap": [],
+  "toArr": [
+   "isMap"
+  ],
+  "toStr": [],
+  "readNum": [],
+  "toNum": [
+   "readNum"
+  ],
+  "toInt": [
+   "readNum"
+  ],
+  "isAscii": [],
+  "bytes": [],
+  "lowAscii": [],
+  "cmpText": [
+   "isAscii",
+   "bytes"
+  ],
+  "cmp": [
+   "toNum",
+   "cmpText"
+  ],
+  "group": [],
+  "fixed": [],
+  "layers": [],
+  "at": [
+   "readNum"
+  ],
+  "elem": [
+   "toArr"
+  ],
+  "put": [
+   "readNum"
+  ],
+  "add": [
+   "toStr",
+   "toNum"
+  ],
+  "sub": [
+   "toNum"
+  ],
+  "mul": [
+   "toNum"
+  ],
+  "div": [
+   "toNum"
+  ],
+  "idiv": [
+   "toInt"
+  ],
+  "mod": [
+   "toInt"
+  ],
+  "neg": [
+   "toNum"
+  ],
+  "eq": [
+   "toStr"
+  ],
+  "lt": [
+   "cmp"
+  ],
+  "gt": [
+   "cmp"
+  ],
+  "le": [
+   "cmp"
+  ],
+  "ge": [
+   "cmp"
+  ],
+  "isin": [
+   "eq",
+   "toArr"
+  ],
+  "nullor": [],
+  "bool": [],
+  "show": [
+   "toStr"
+  ],
+  "truthy": [],
+  "str": [
+   "toStr"
+  ],
+  "num": [
+   "toNum"
+  ],
+  "asint": [
+   "toInt"
+  ],
+  "asstr": [
+   "toStr"
+  ],
+  "inttostr": [
+   "toStr",
+   "toInt"
+  ],
+  "strtoint": [
+   "toInt"
+  ],
+  "strtointdef": [
+   "toInt"
+  ],
+  "floattostr": [
+   "toStr",
+   "toNum"
+  ],
+  "strtofloat": [
+   "toNum"
+  ],
+  "strtofloatdef": [
+   "toNum"
+  ],
+  "booltostr": [],
+  "coalesce": [],
+  "length": [
+   "toArr",
+   "isAscii",
+   "bytes"
+  ],
+  "count": [
+   "length"
+  ],
+  "copy": [
+   "toStr",
+   "toInt",
+   "isAscii",
+   "bytes"
+  ],
+  "pos": [
+   "length",
+   "toStr"
+  ],
+  "lowercase": [
+   "toStr",
+   "lowAscii"
+  ],
+  "lower": [
+   "toStr",
+   "lowAscii"
+  ],
+  "uppercase": [
+   "toStr"
+  ],
+  "upper": [
+   "uppercase"
+  ],
+  "trim": [
+   "toStr"
+  ],
+  "trimstr": [
+   "trim"
+  ],
+  "trimleft": [
+   "toStr"
+  ],
+  "trimright": [
+   "toStr"
+  ],
+  "stringreplace": [
+   "toStr"
+  ],
+  "splitstring": [
+   "toStr"
+  ],
+  "join": [
+   "toArr",
+   "toStr"
+  ],
+  "containsstr": [
+   "toStr"
+  ],
+  "containstext": [
+   "toStr",
+   "lowAscii"
+  ],
+  "startswith": [
+   "toStr"
+  ],
+  "endswith": [
+   "toStr"
+  ],
+  "formatfloat": [
+   "toStr",
+   "toNum",
+   "group",
+   "fixed"
+  ],
+  "formatmoney": [
+   "formatfloat"
+  ],
+  "format": [
+   "copy",
+   "length",
+   "toArr",
+   "toStr",
+   "toNum",
+   "toInt",
+   "group",
+   "fixed"
+  ],
+  "urlencode": [
+   "toStr"
+  ],
+  "encodeuricomponent": [
+   "urlencode"
+  ],
+  "round": [
+   "toNum"
+  ],
+  "trunc": [
+   "toNum"
+  ],
+  "abs": [
+   "toNum"
+  ],
+  "ceil": [
+   "toNum"
+  ],
+  "floor": [
+   "toNum"
+  ],
+  "min": [
+   "toNum"
+  ],
+  "max": [
+   "toNum"
+  ],
+  "sum": [
+   "toArr",
+   "toNum"
+  ],
+  "get": [
+   "at",
+   "isMap"
+  ],
+  "haskey": [
+   "isMap"
+  ],
+  "keys": [
+   "isMap"
+  ],
+  "values": [],
+  "entries": [
+   "isMap"
+  ],
+  "merge": [
+   "isMap"
+  ],
+  "map": [
+   "toArr"
+  ],
+  "filter": [
+   "toArr"
+  ],
+  "find": [
+   "toArr"
+  ],
+  "some": [
+   "toArr"
+  ],
+  "every": [
+   "toArr"
+  ],
+  "sort": [
+   "toNum",
+   "cmp"
+  ],
+  "reverse": [],
+  "push": [],
+  "slice": [
+   "toArr",
+   "toInt"
+  ],
+  "concat": [],
+  "includes": [
+   "containsstr",
+   "eq"
+  ],
+  "range": [
+   "toInt"
+  ],
+  "json_encode": [],
+  "json_decode": [
+   "toStr"
+  ],
+  "classes": [
+   "trim",
+   "isMap"
+  ],
+  "z_index": [],
+  "z_index_next": [
+   "z_index",
+   "layers"
+  ],
+  "z_index_current": [
+   "z_index",
+   "layers"
+  ],
+  "z_index_release": [
+   "z_index",
+   "z_index_current",
+   "layers"
+  ],
+  "e_value": [],
+  "e_checked": [],
+  "e_prevent": [],
+  "e_key": [],
+  "call": [],
+  "keep": []
+ }
+}

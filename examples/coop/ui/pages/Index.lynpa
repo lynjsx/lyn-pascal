@@ -1,0 +1,139 @@
+uses coop_store, coop_auth, coop_shell, coop_dashboard_widgets;
+
+// @Page('/')
+function Index(props: TLynVal): TLynNode;
+var
+  m, data, member: TLynVal;
+  totalSavings, netEquity: Double;
+begin
+  m := CoopPageMember;
+  data := CoopGetDashboardData(m.GetInt('id'));
+  member := data['member'];
+  totalSavings := member.GetFloat('shareCapital') + member.GetFloat('regularSavings') + member.GetFloat('timeDeposit');
+  netEquity := totalSavings - data.GetFloat('loanBalance');
+
+  Result := (
+    <Shell title="Cooperative Dashboard" subtitle="Welcome back to BayaniCoop Multi-Purpose Cooperative" activePath="/" member={member} badges={data['badges']}>
+      <div class="grid grid-4">
+        <div class="stat-card">
+          <span class="stat-label">Total Savings & CBU</span>
+          <span class="stat-value">₱{formatMoney(totalSavings)}</span>
+          <span class="stat-note">CBU ₱{formatMoney(member['shareCapital'])} · Reg ₱{formatMoney(member['regularSavings'])}</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Active Loan Balance</span>
+          <span class="stat-value">₱{formatMoney(data['loanBalance'])}</span>
+          <span class="stat-note">Net Member Equity: ₱{formatMoney(netEquity)}</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Co-Maker Exposure</span>
+          <span class="stat-value">₱{formatMoney(data['coMakerExposure'])}</span>
+          <span class="stat-note">{data['pendingCoMakerCount']} pending invitation(s)</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Raffle & Rewards</span>
+          <span class="stat-value">{data['myTicketCount']} Tickets</span>
+          <span class="stat-note">{member['rewardPoints']} Coop Mart points</span>
+        </div>
+      </div>
+
+      {if LynAuthDemoAllowed then <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Quick Role Switcher (Demo)</h2>
+            <div class="card-sub">Switch perspectives across Member, Loan Officer, Store Clerk, Treasurer, and Board Chair</div>
+          </div>
+        </div>
+        <RoleSwitcher />
+      </div> else null}
+
+      <div class="grid grid-2">
+        <DashboardCoMakerAlerts initial={data['pendingCoMakerList']} />
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Open Board Resolutions</h2>
+              <div class="card-sub">Active cooperative governance items</div>
+            </div>
+            <a class="btn btn-sm" href="/board">Board Portal</a>
+          </div>
+          {if count(data['openResolutions']) = 0 then (
+            <div class="empty-state">No open board resolutions.</div>
+          ) else (
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Code</th><th>Title</th><th>Votes</th></tr>
+                </thead>
+                <tbody>
+                  {map(data['openResolutions'], res =>
+                    <tr key={res['id']}>
+                      <td class="mono">{res['code']}</td>
+                      <td>{res['title']}</td>
+                      <td><span class="badge badge-info">{count(res['votes'])} cast</span></td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Recent Account Transactions</h2>
+              <div class="card-sub">Latest movements in your cooperative ledger</div>
+            </div>
+            <a class="btn btn-sm" href="/balances">Full Balance View</a>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Ref</th><th>Account</th><th>Description</th><th class="num">Amount</th></tr>
+              </thead>
+              <tbody>
+                {map(data['recentTxns'], t =>
+                  <tr key={t['id']}>
+                    <td class="mono">{t['reference']}</td>
+                    <td>{t['accountType']}</td>
+                    <td>{t['note']}</td>
+                    <td class="num">₱{formatMoney(t['amount'])}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Cooperative Activity Feed</h2>
+              <div class="card-sub">Recent approvals, disbursements, and store orders</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Actor</th><th>Action</th><th>Detail</th></tr>
+              </thead>
+              <tbody>
+                {map(data['recentAudit'], a =>
+                  <tr key={a['id']}>
+                    <td><strong>{a['actorName']}</strong></td>
+                    <td><span class="badge">{a['action']}</span></td>
+                    <td>{a['detail']}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </Shell>
+  );
+end;

@@ -1,0 +1,226 @@
+uses roster_scheduler, roster_actions, roster_job_bar;
+
+// @Page('/jobs')
+function JobsIndex(props: TLynVal): TLynNode;
+var
+  user, isManager, weekIso, weekLabel, jobs, activeJob, busy, errMsg, toast: TLynVal;
+  roleStr: AnsiString;
+  initJobs, firstJob: TLynVal;
+begin
+  user := current_persona;
+  if user.IsNull then
+    LynPageRedirect('/login');
+
+  roleStr := LowerCase(user.GetStr('role', ''));
+  isManager := LynBool((roleStr = 'manager') or (roleStr = 'lead') or (roleStr = 'admin'));
+  weekIso := LynStr(roster_monday_of(props.GetStr('week', '')));
+  weekLabel := LynStr(roster_week_range_label(weekIso.AsStr));
+  LynPageTitle('Background Jobs — ShiftGrid');
+
+  initJobs := my_recent_jobs(15);
+  if initJobs.Len > 0 then firstJob := initJobs.At[0] else firstJob := LynNull;
+
+  jobs := state(initJobs);
+  activeJob := state(firstJob);
+  busy := state(False);
+  errMsg := state('');
+  toast := context('toast', LynStr(''));
+
+  Result := (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Background Jobs & Queue Monitor</h1>
+          <p class="muted">
+            Durable SQLite Queue jobs for week of {weekLabel} · Auto-Scheduler & Payroll CSV Exporter
+          </p>
+        </div>
+        <div class="head-actions">
+          {(isManager) ? (
+            <div class="row-gap">
+              <button
+                type="button"
+                class="btn btn-ghost"
+                disabled={busy}
+                onClick={procedure begin
+                  busy := true;
+                  errMsg := '';
+                  try begin
+                    let res := dispatch_auto_schedule(weekIso);
+                    jobs := my_recent_jobs(15);
+                    if res['job'] <> null then begin
+                      activeJob := res['job'];
+                    end;
+                    toast := 'Auto-Fill Open Shifts job #' + str(res['jobId']) + ' completed!';
+                  end catch (err) begin
+                    errMsg := coalesce(err.message, str(err));
+                  end;
+                  busy := false;
+                end}
+              >
+                {if busy then 'Working...' else '⚡ Auto-Fill Open Shifts'}
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={busy}
+                onClick={procedure begin
+                  busy := true;
+                  errMsg := '';
+                  try begin
+                    let res := dispatch_payroll_export(weekIso);
+                    jobs := my_recent_jobs(15);
+                    if res['job'] <> null then begin
+                      activeJob := res['job'];
+                    end;
+                    toast := 'Payroll CSV export job #' + str(res['jobId']) + ' completed!';
+                  end catch (err) begin
+                    errMsg := coalesce(err.message, str(err));
+                  end;
+                  busy := false;
+                end}
+              >
+                {if busy then 'Exporting...' else '⤓ Export Payroll CSV'}
+              </button>
+            </div>
+          ) : (null)}
+          <button
+            type="button"
+            class="btn btn-ghost"
+            disabled={busy}
+            onClick={procedure begin
+              busy := true;
+              errMsg := '';
+              try begin
+                let r := process_queued_jobs(5);
+                jobs := my_recent_jobs(15);
+                if count(jobs) > 0 then begin
+                  activeJob := jobs[0];
+                end;
+                toast := 'Queue worker processed ' + str(r['processed']) + ' job(s).';
+              end catch (err) begin
+                errMsg := coalesce(err.message, str(err));
+              end;
+              busy := false;
+            end}
+          >
+            ↻ Run Queue Worker
+          </button>
+          <a href="/" class="btn btn-ghost">← Back to Roster</a>
+        </div>
+      </header>
+
+      {(str(errMsg) <> '') ? (<div class="alert alert-danger">{errMsg}</div>) : (null)}
+
+      {(activeJob <> null) ? (
+        <div class={classes(['job-card', 'job-' + str(coalesce(activeJob['status'], 'pending'))])}>
+          <div class="job-head">
+            <strong>ShiftGrid Job #{activeJob['id']} · {activeJob['name']}</strong>
+            <span class={classes(['pill', 'pill-' + str(coalesce(activeJob['status'], 'pending'))])}>
+              {upper(coalesce(activeJob['status'], 'pending'))} · {coalesce(activeJob['progress'], 0)}%
+            </span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" style={'width:' + str(coalesce(activeJob['progress'], 0)) + '%'}></div>
+          </div>
+          <p class="job-msg">{coalesce(activeJob['message'], 'Queued...')}</p>
+          {(str(get(activeJob['result'], 'downloadUrl', '')) <> '') ? (
+            <div class="row-gap">
+              <a class="btn btn-primary btn-sm" href={str(get(activeJob['result'], 'downloadUrl', ''))} data-reload="true">
+                ⤓ Download Payroll CSV
+              </a>
+              <a class="btn btn-ghost btn-sm" href={'/jobs/' + str(activeJob['id'])}>
+                Open Dedicated Monitor →
+              </a>
+            </div>
+          ) : (
+            <div>
+              <a class="btn btn-ghost btn-sm" href={'/jobs/' + str(activeJob['id'])}>
+                Open Dedicated Monitor →
+              </a>
+            </div>
+          )}
+          {(count(get(activeJob['result'], 'details', null)) > 0) ? (
+            <ul class="job-details">
+              {map(get(activeJob['result'], 'details', null), line =>
+                <li>{line}</li>
+              )}
+            </ul>
+          ) : (null)}
+        </div>
+      ) : (
+        <section class="panel">
+          <h2>No Jobs Run Yet</h2>
+          <p class="muted">
+            Click <strong>Auto-Fill Open Shifts</strong> or <strong>Export Payroll CSV</strong> above to run a durable background queue job with real-time progress tracking.
+          </p>
+        </section>
+      )}
+
+      <section class="panel">
+        <div class="row-between" style="margin-bottom:12px">
+          <h2 style="margin:0">Recent Queue Jobs ({count(jobs)})</h2>
+          <a href="/api/payroll.csv" class="btn btn-sm btn-ghost" data-reload="true">⤓ Instant Payroll CSV</a>
+        </div>
+        {(count(jobs) = 0) ? (
+          <p class="muted">Queue history is empty.</p>
+        ) : (
+          <div class="req-list">
+            {map(jobs, j =>
+              <div key={j['id']} class="req-card row-between">
+                <div>
+                  <strong>#{j['id']} · {j['name']}</strong>
+                  <div class="small muted">{coalesce(j['message'], j['status'])}</div>
+                </div>
+                <div class="row-gap">
+                  <span class={classes(['pill', 'pill-' + str(j['status'])])}>
+                    {upper(j['status'])} {j['progress']}%
+                  </span>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-ghost"
+                    onClick={procedure begin activeJob := j; end}
+                  >
+                    Inspect
+                  </button>
+                  <a href={'/jobs/' + str(j['id'])} class="btn btn-sm btn-ghost">Open →</a>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+end;
+
+// @Page('/jobs/:jobId')
+function JobDetail(props: TLynVal): TLynNode;
+var
+  jid: Int64;
+begin
+  jid := props.GetInt('jobId', 0);
+  if (jid <= 0) or (not owns_job(jid)) then
+    LynPageNotFound('Job not found.');
+
+  LynPageTitle('Job #' + IntToStr(jid) + ' — ShiftGrid');
+  process_queued_jobs(3);
+
+  Result := (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Background Job Monitor</h1>
+          <p class="muted">Live progress backed by Lyn Durable SQLite Queue for job <code>#{jid}</code>.</p>
+        </div>
+        <div class="head-actions">
+          <a href="/jobs" class="btn btn-ghost">All Jobs</a>
+          <a href="/" class="btn btn-ghost">← Back to Roster</a>
+          <a href="/analytics" class="btn btn-primary">Budget & Payroll</a>
+        </div>
+      </header>
+
+      <JobProgressBar jobId={jid} label="ShiftGrid Job" />
+    </div>
+  );
+end;

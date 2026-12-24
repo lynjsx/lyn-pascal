@@ -1,0 +1,232 @@
+// @Unit('kanban_admin_api')
+uses boot, kanban_actions;
+
+// @Rpc
+// @Admin(group='Dashboard', type='stats', title='Workspace Health', order=1)
+function adminWorkspaceHealth: TLynVal;
+begin
+  Result := LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('app'), LynStr('SprintFlow'),
+    LynStr('projects'), DbScalar('SELECT COUNT(*) FROM projects'),
+    LynStr('tasks'), DbScalar('SELECT COUNT(*) FROM tasks'),
+    LynStr('users'), DbScalar('SELECT COUNT(*) FROM users'),
+    LynStr('sprints'), DbScalar('SELECT COUNT(*) FROM sprints')
+  ]);
+end;
+
+// @Rpc
+// @Admin(group='Dashboard', type='chart', title='Tasks by Column', order=2)
+// @Field('project', required=false, placeholder='SFL')
+function adminColumnChart(const project: AnsiString): TLynVal;
+var
+  Code: AnsiString;
+  Proj, Cols, C: TLynVal;
+  I: SizeInt;
+begin
+  Code := UpperCase(Trim(project));
+  if Code = '' then Code := 'SFL';
+  Proj := DbOne('SELECT * FROM projects WHERE code = ?', [LynStr(Code)]);
+  if Proj.IsNull then Proj := DbOne('SELECT * FROM projects ORDER BY id ASC LIMIT 1');
+  Result := LynArr;
+  if Proj.IsNull then Exit;
+  Cols := DbQuery('SELECT * FROM columns WHERE project_id = ? ORDER BY position ASC', [LynInt(Proj.GetInt('id', 0))]);
+  for I := 0 to Cols.Len - 1 do
+  begin
+    C := Cols.At[I];
+    Result.Push(LynObj([
+      LynStr('label'), LynStr(C.GetStr('name', '')),
+      LynStr('value'), DbScalar('SELECT COUNT(*) FROM tasks WHERE column_id = ?', [LynInt(C.GetInt('id', 0))]),
+      LynStr('color'), LynStr(C.GetStr('color', '#64748b'))
+    ]));
+  end;
+end;
+
+// @Rpc
+// @Admin(group='Users & Team', type='table', title='Workspace Members', order=3)
+// @Field('role', required=false)
+// @Field('search', required=false)
+function adminListUsers(const role, search: AnsiString): TLynVal;
+var
+  Rows, R: TLynVal;
+  RoleFilter, Q, Hay: AnsiString;
+  I: SizeInt;
+begin
+  Rows := DemoUsers;
+  RoleFilter := LowerCase(Trim(role));
+  Q := LowerCase(Trim(search));
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    R := Rows.At[I];
+    if (RoleFilter <> '') and (LowerCase(R.GetStr('role', '')) <> RoleFilter) then Continue;
+    Hay := LowerCase(R.GetStr('name', '') + ' ' + R.GetStr('email', ''));
+    if (Q <> '') and (Pos(Q, Hay) = 0) then Continue;
+    Result.Push(LynObj([
+      LynStr('id'), R['id'],
+      LynStr('name'), R['name'],
+      LynStr('email'), R['email'],
+      LynStr('role'), R['role'],
+      LynStr('title'), R['title']
+    ]));
+  end;
+end;
+
+// @Rpc
+// @Permission('users.manage', 'Manage Workspace Users', 'Users')
+// @Admin(group='Users & Team', type='form', title='Create Member', order=4)
+function adminCreateMember(const name, email, role, title: AnsiString): TLynVal;
+var
+  CleanName, CleanEmail, CleanRole, CleanTitle, ColorHex: AnsiString;
+  NewId: Int64;
+  Colors: array[0..4] of AnsiString = ('#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899');
+begin
+  CleanName := Trim(name);
+  CleanEmail := LowerCase(Trim(email));
+  CleanRole := LowerCase(Trim(role));
+  if CleanRole = '' then CleanRole := 'member';
+  CleanTitle := Trim(title);
+  if CleanTitle = '' then CleanTitle := 'Engineer';
+
+  if (Length(CleanName) < 2) or (Pos('@', CleanEmail) <= 1) then
+    raise ELynRpcError.Create(422, 'Valid name and email are required.');
+  if (CleanRole <> 'admin') and (CleanRole <> 'lead') and (CleanRole <> 'member') then
+    raise ELynRpcError.Create(422, 'Role must be admin, lead, or member.');
+  if (CleanRole = 'admin') and (CurrentUser.GetStr('role') <> 'admin') then
+    raise ELynRpcError.Create(403, 'Only an admin can make an admin.');
+  if not DbOne('SELECT id FROM users WHERE LOWER(email) = ?', [LynStr(CleanEmail)]).IsNull then
+    raise ELynRpcError.Create(409, 'An account with email ' + CleanEmail + ' already exists.');
+
+  ColorHex := Colors[Random(5)];
+  NewId := DbInsert(
+    'INSERT INTO users (name, email, password_hash, role, title, avatar_color, capacity_pts) VALUES (?, ?, ?, ?, ?, ?, 16)',
+    [LynStr(CleanName), LynStr(CleanEmail), LynStr(LynHashPassword(LynDemoPassword('demo1234'))), LynStr(CleanRole), LynStr(CleanTitle), LynStr(ColorHex)]
+  );
+  KanbanLogActivity(1, 0, CurrentUser.GetStr('name', 'Admin'), 'member_created', 'Created ' + CleanName + ' (' + CleanRole + ')');
+  Result := LynObj([
+    LynStr('id'), LynInt(NewId),
+    LynStr('name'), LynStr(CleanName),
+    LynStr('email'), LynStr(CleanEmail),
+    LynStr('role'), LynStr(CleanRole),
+    LynStr('title'), LynStr(CleanTitle)
+  ]);
+end;
+
+// @Rpc
+// @Admin(group='Tasks & Audit', type='table', title='Tasks Directory', order=5)
+// @Field('project', required=false, placeholder='SFL')
+// @Field('priority', required=false, options='low,medium,high,urgent')
+function adminListTasks(const project, priority: AnsiString): TLynVal;
+var
+  Code, Prio: AnsiString;
+  Proj, Rows, T: TLynVal;
+  I: SizeInt;
+begin
+  Code := UpperCase(Trim(project));
+  if Code = '' then Code := 'SFL';
+  Proj := DbOne('SELECT id FROM projects WHERE code = ?', [LynStr(Code)]);
+  if not Proj.IsNull then
+    Rows := DbQuery('SELECT * FROM tasks WHERE project_id = ? ORDER BY id ASC', [LynInt(Proj.GetInt('id', 0))])
+  else
+    Rows := DbQuery('SELECT * FROM tasks ORDER BY id ASC');
+  Prio := LowerCase(Trim(priority));
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    T := Rows.At[I];
+    if (Prio <> '') and (LowerCase(T.GetStr('priority', '')) <> Prio) then Continue;
+    Result.Push(LynObj([
+      LynStr('id'), T['id'],
+      LynStr('code'), T['code'],
+      LynStr('title'), T['title'],
+      LynStr('priority'), T['priority'],
+      LynStr('story_points'), T['story_points'],
+      LynStr('due_date'), T['due_date']
+    ]));
+  end;
+end;
+
+// @Rpc
+// @Admin(group='Tasks & Audit', type='log', title='Workspace Audit Log', order=6)
+// @Field('limit', required=false, default=50)
+function adminActivityLog(limit: Int64): TLynVal;
+var
+  Lim, I: Int64;
+  Rows, R: TLynVal;
+begin
+  Lim := limit;
+  if Lim < 1 then Lim := 30 else if Lim > 200 then Lim := 200;
+  Rows := DbQuery('SELECT * FROM activities ORDER BY id DESC LIMIT ?', [LynInt(Lim)]);
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    R := Rows.At[I];
+    Result.Push(LynObj([
+      LynStr('id'), R['id'],
+      LynStr('actor'), R['actor_name'],
+      LynStr('action'), R['action'],
+      LynStr('summary'), R['summary'],
+      LynStr('created_at'), LynStr(KanbanFormatTs(R.GetInt('created_at', 0)))
+    ]));
+  end;
+end;
+
+// @Rpc
+// @Admin(group='Operations', type='action', title='Run Overdue Task Audit', order=7)
+function adminRunOverdueAudit: TLynVal;
+var
+  TodayStr: AnsiString;
+  OverdueCnt: Int64;
+begin
+  TodayStr := FormatDateTime('yyyy-mm-dd', Date);
+  OverdueCnt := DbScalar(
+    'SELECT COUNT(*) FROM tasks t JOIN columns c ON c.id = t.column_id WHERE c.is_done = 0 AND t.due_date IS NOT NULL AND t.due_date <> '''' AND t.due_date < ?',
+    [LynStr(TodayStr)]
+  ).AsInt(0);
+  KanbanLogActivity(1, 0, CurrentUser.GetStr('name', 'Admin Console'), 'overdue_audit', 'Manual admin audit found ' + IntToStr(OverdueCnt) + ' overdue task(s)');
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('date'), LynStr(TodayStr), LynStr('overdueTasks'), LynInt(OverdueCnt)]);
+end;
+
+// @Rpc
+// @Admin(group='Operations', type='detail', title='Workspace Diagnostics', order=8)
+function adminWorkspaceInfo: TLynVal;
+begin
+  Result := LynObj([
+    LynStr('application'), LynStr('SprintFlow Kanban'),
+    LynStr('runtime'), LynStr('Lyn Pascal (Free Pascal native binary)'),
+    LynStr('db_driver'), LynStr('sqlite3'),
+    LynStr('projects'), DbScalar('SELECT COUNT(*) FROM projects'),
+    LynStr('sprints'), DbScalar('SELECT COUNT(*) FROM sprints'),
+    LynStr('tasks'), DbScalar('SELECT COUNT(*) FROM tasks'),
+    LynStr('users'), DbScalar('SELECT COUNT(*) FROM users'),
+    LynStr('activities'), DbScalar('SELECT COUNT(*) FROM activities')
+  ]);
+end;
+
+// @Route('GET', '/api/admin/users')
+// @Auth('admin')
+function ApiAdminUsers(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(adminListUsers(Req.Query.GetStr('role', ''), Req.Query.GetStr('search', '')), 200);
+end;
+
+// @Route('GET', '/api/admin/tasks')
+// @Auth('admin')
+function ApiAdminTasks(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(adminListTasks(Req.Query.GetStr('project', 'SFL'), Req.Query.GetStr('priority', '')), 200);
+end;
+
+// @Route('GET', '/api/admin/audit')
+// @Auth('admin')
+function ApiAdminAudit(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(adminActivityLog(Req.Query.GetInt('limit', 30)), 200);
+end;
+
+// @Route('POST', '/api/admin/ops/overdue-audit')
+// @Auth('admin')
+function ApiAdminOverdueAudit(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(adminRunOverdueAudit, 200);
+end;

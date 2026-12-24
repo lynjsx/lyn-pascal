@@ -1,0 +1,136 @@
+// @Unit('coop_shell')
+uses coop_auth;
+
+// @Component
+function NavLink(props: TLynVal): TLynNode;
+var
+  href, active: AnsiString;
+  cnt: Int64;
+  children: TLynVal;
+begin
+  href := props.GetStr('href', '/');
+  active := props.GetStr('active', '');
+  cnt := props.GetInt('count', 0);
+  children := props['children'];
+  Result := (
+    <a class={if active = href then 'nav-link active' else 'nav-link'} href={href}>
+      <span>{children}</span>
+      {if cnt > 0 then <span class="nav-pill">{cnt}</span> else null}
+    </a>
+  );
+end;
+
+// @Component
+function SignOutButton(props: TLynVal): TLynNode;
+var
+  cls, st: AnsiString;
+  busy: TLynVal;
+begin
+  cls := props.GetStr('class', 'btn');
+  st := props.GetStr('style', '');
+  busy := state(False);
+  Result := (
+    <button
+      class={cls}
+      style={st}
+      type="button"
+      disabled={busy}
+      onClick={procedure begin
+        busy := true;
+        let res := coopSignOut();
+        navigate(coalesce(res['next'], '/login'));
+      end}
+    >Sign Out</button>
+  );
+end;
+
+// @Component
+function Shell(props: TLynVal): TLynNode;
+var
+  title, subtitle, activePath, roleText: AnsiString;
+  member, badges, children: TLynVal;
+  staff: Boolean;
+  pendingOrdersCnt: Int64;
+begin
+  title := props.GetStr('title', 'BayaniCoop');
+  subtitle := props.GetStr('subtitle', '');
+  activePath := props.GetStr('activePath', '/');
+  member := props['member'];
+  badges := props['badges'];
+  children := props['children'];
+
+  LynPageTitle(title + ' — BayaniCoop');
+  staff := member.GetBool('isEmployee') or member.GetBool('isDirector');
+  if staff then
+    roleText := CoopRoleLabel(member)
+  else if member.GetStr('status') = 'active' then
+    roleText := 'Active Member'
+  else
+    roleText := 'Pending Approval';
+
+  if staff then pendingOrdersCnt := badges.GetInt('pendingOrders', 0)
+  else pendingOrdersCnt := 0;
+
+  Result := (
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">BC</div>
+          <div>
+            <div class="brand-title">BayaniCoop</div>
+            <div class="brand-sub">Member & Treasury Portal</div>
+          </div>
+        </div>
+
+        <div>
+          <div class="nav-section-label">Member Services</div>
+          <nav class="nav-list">
+            <NavLink href="/" active={activePath}>Dashboard</NavLink>
+            <NavLink href="/balances" active={activePath}>Balance View</NavLink>
+            <NavLink href="/savings" active={activePath}>Savings & CBU</NavLink>
+            <NavLink href="/loans" active={activePath} count={badges['pendingCoMaker']}>Loans & Co-Makers</NavLink>
+            <NavLink href="/appliances" active={activePath}>Appliance Loans</NavLink>
+            <NavLink href="/store" active={activePath} count={pendingOrdersCnt}>Online Store</NavLink>
+            <NavLink href="/raffles" active={activePath}>Raffle Draws</NavLink>
+          </nav>
+        </div>
+
+        <div>
+          <div class="nav-section-label">Operations & Governance</div>
+          <nav class="nav-list">
+            <NavLink href="/approvals" active={activePath} count={badges['pendingApprovals']}>Approvals Queue</NavLink>
+            <NavLink href="/employees" active={activePath}>Employees & Config</NavLink>
+            <NavLink href="/board" active={activePath} count={badges['pendingBoard']}>Board of Directors</NavLink>
+            <NavLink href="/petty-cash" active={activePath}>Petty Cash</NavLink>
+          </nav>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="user-chip">
+            <div class="user-chip-name">{member['name']}</div>
+            <div class="user-chip-role">{member['memberCode']}</div>
+            <div class="user-chip-role">{roleText}</div>
+          </div>
+          <SignOutButton class="btn btn-sm" style="width:100%" />
+        </div>
+      </aside>
+
+      <div class="main-col">
+        <header class="topbar">
+          <div>
+            <h1>{title}</h1>
+            {if subtitle = '' then null else <div class="topbar-sub">{subtitle}</div>}
+          </div>
+          <div class="topbar-actions">
+            <span class="badge badge-primary">CBU: ₱{formatMoney(member['shareCapital'])}</span>
+            <span class="badge badge-success">Savings: ₱{formatMoney(member['regularSavings'])}</span>
+            <span class="badge">Pts: {member['rewardPoints']}</span>
+          </div>
+        </header>
+        <main class="content">
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+end;

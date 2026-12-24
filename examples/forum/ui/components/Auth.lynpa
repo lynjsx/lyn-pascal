@@ -1,0 +1,129 @@
+// @Unit('forum_comp_auth')
+uses forum_format, forum_auth;
+
+// @Component
+function LoginForm(props: TLynVal): TLynNode;
+var
+  nextUrl, login, password, error, busy: TLynVal;
+begin
+  nextUrl := props['next'];
+  login := state('');
+  password := state('');
+  error := state('');
+  busy := state(False);
+
+  Result := (
+    <div class="auth-card">
+      <h1>Sign in to Agora</h1>
+      {(error <> '') ? (<div class="flash flash-danger" role="alert">{error}</div>) : null}
+      <form
+        class="stack"
+        onSubmit={procedure(e) begin
+          e.preventDefault();
+          busy := true;
+          error := '';
+          try begin
+            let dst := signIn(login, password, nextUrl);
+            location.assign(dst);
+          end catch(ex) begin
+            error := ex.message;
+            busy := false;
+          end;
+        end}
+      >
+        <label class="field">
+          Username or email
+          <input class="input" name="login" autocomplete="username" required value={login} onInput={procedure(e) begin login := e.target.value; end} />
+        </label>
+        <label class="field">
+          Password
+          <input class="input" type="password" name="password" autocomplete="current-password" required value={password} onInput={procedure(e) begin password := e.target.value; end} />
+        </label>
+        <button class="btn btn-primary btn-block" type="submit" disabled={busy}>
+          {if busy then 'Signing in…' else 'Sign in'}
+        </button>
+      </form>
+      <p class="muted center">New here? <a href="/signup">Create an account</a></p>
+      {if LynAuthDemoAllowed then <div class="demo-accounts">
+        <div class="demo-title">Demo accounts (password <code>agora-demo</code>)</div>
+        <div class="demo-grid">
+          <button type="button" class="demo" disabled={busy} onClick={procedure begin busy := true; let dst := demoSignIn('ada', nextUrl); location.assign(dst); end}><strong>Ada</strong><span>Admin</span></button>
+          <button type="button" class="demo" disabled={busy} onClick={procedure begin busy := true; let dst := demoSignIn('mira', nextUrl); location.assign(dst); end}><strong>Mira</strong><span>Moderator</span></button>
+          <button type="button" class="demo" disabled={busy} onClick={procedure begin busy := true; let dst := demoSignIn('tomas', nextUrl); location.assign(dst); end}><strong>Tomás</strong><span>Top helper</span></button>
+          <button type="button" class="demo" disabled={busy} onClick={procedure begin busy := true; let dst := demoSignIn('sam', nextUrl); location.assign(dst); end}><strong>Sam</strong><span>Asks questions</span></button>
+          <button type="button" class="demo" disabled={busy} onClick={procedure begin busy := true; let dst := demoSignIn('felix', nextUrl); location.assign(dst); end}><strong>Felix</strong><span>New member</span></button>
+        </div>
+      </div> else null}
+    </div>
+  );
+end;
+
+// @Component
+function SignupForm(props: TLynVal): TLynNode;
+var
+  username, name, email, password, error, busy: TLynVal;
+begin
+  username := state('');
+  name := state('');
+  email := state('');
+  password := state('');
+  error := state('');
+  busy := state(False);
+
+  Result := (
+    <div class="auth-card">
+      <h1>Join Agora</h1>
+      <p class="muted">Ask questions, help others, earn reputation and badges.</p>
+      {(error <> '') ? (<div class="flash flash-danger" role="alert">{error}</div>) : null}
+      <form
+        class="stack"
+        onSubmit={procedure(e) begin
+          e.preventDefault();
+          busy := true;
+          error := '';
+          try begin
+            let dst := signUp(username, name, email, password);
+            location.assign(dst);
+          end catch(ex) begin
+            error := ex.message;
+            busy := false;
+          end;
+        end}
+      >
+        <label class="field">
+          Username
+          <input class="input" autocomplete="username" required maxlength="20" value={username} onInput={procedure(e) begin username := e.target.value; end} />
+          <span class={((username <> '') and (not (count(username) >= 3))) ? 'hint warn' : 'hint'}>
+            {((username <> '') and (not (count(username) >= 3))) ? '3 to 20 letters, digits or _' : ('People will mention you as @' + str(coalesce(username, 'username')))}
+          </span>
+        </label>
+        <label class="field">
+          Display name
+          <input class="input" autocomplete="name" maxlength="40" value={name} onInput={procedure(e) begin name := e.target.value; end} />
+        </label>
+        <label class="field">
+          Email
+          <input class="input" type="email" autocomplete="email" required value={email} onInput={procedure(e) begin email := e.target.value; end} />
+        </label>
+        <label class="field">
+          Password
+          <input class="input" type="password" autocomplete="new-password" required minlength="8" value={password} onInput={procedure(e) begin password := e.target.value; end} />
+          <span class="strength" aria-hidden="true">
+            <span class={if count(password) >= 14 then 'strength-bar s4' else if count(password) >= 11 then 'strength-bar s3' else if count(password) >= 8 then 'strength-bar s2' else if count(password) >= 1 then 'strength-bar s1' else 'strength-bar s0'}></span>
+          </span>
+          <span class="hint">
+            {if password = '' then 'At least 8 characters'
+             else if count(password) >= 14 then 'Strong'
+             else if count(password) >= 11 then 'Good'
+             else if count(password) >= 8 then 'Okay'
+             else 'Too short'}
+          </span>
+        </label>
+        <button class="btn btn-primary btn-block" type="submit" disabled={busy or (not (count(username) >= 3)) or (not (count(password) >= 8))}>
+          {if busy then 'Creating account…' else 'Create account'}
+        </button>
+      </form>
+      <p class="muted center">Already a member? <a href="/login">Sign in</a></p>
+    </div>
+  );
+end;

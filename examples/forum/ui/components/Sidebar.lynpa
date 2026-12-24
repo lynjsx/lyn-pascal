@@ -1,0 +1,110 @@
+// @Unit('forum_sidebar')
+uses forum_format, forum_users_notify, forum_data, forum_ui;
+
+// @Component
+function ForumSidebar(props: TLynVal): TLynNode;
+var
+  viewer, stats, tags, top, online, newest: TLynVal;
+  hasNewest: Boolean;
+begin
+  viewer := props['viewer'];
+  stats := ForumStats;
+  tags := props.Get('trending', LynArr);
+  if tags.Len = 0 then tags := TrendingTags(viewer, 12);
+  top := LeaderboardData('week', 5);
+  online := OnlineUsers;
+  newest := stats['newest'];
+  hasNewest := not newest.IsNull;
+
+  Result := (
+    <aside class="sidebar" aria-label="Forum overview">
+      {if viewer.IsNull then
+        <section class="side-card side-cta">
+          <h2>New here?</h2>
+          <p>Agora is a community for people who build for the web. Ask questions, share projects, earn reputation.</p>
+          <a class="btn btn-primary" href="/signup">Create an account</a>
+        </section>
+      else null}
+      <section class="side-card">
+        <h2>Forum</h2>
+        <div class="stat-grid">
+          <Stat label="threads" value={ShortNum(stats.GetInt('threads'))} />
+          <Stat label="posts" value={ShortNum(stats.GetInt('posts'))} />
+          <Stat label="members" value={ShortNum(stats.GetInt('users'))} />
+          <Stat label="solved" value={ShortNum(stats.GetInt('solved'))} />
+        </div>
+        <p class="muted small">
+          {stats['postsToday']} posts in the last 24 hours.
+          {if hasNewest then ' Newest member: ' else ''}
+          {if hasNewest then <a href={'/u/' + LowerCase(newest.GetStr('username'))}>{newest['name']}</a> else null}
+        </p>
+      </section>
+      <section class="side-card">
+        <h2>Trending tags</h2>
+        <div class="tag-cloud">
+          {map(tags, t =>
+            <a class="tag" href={'/tag/' + LynUrlEncode(t.GetStr('name'))} title={str(t['count']) + ' threads, ' + str(t['recent']) + ' in the last two weeks'}>
+              #{t['name']} <span class="tag-count">{t['count']}</span>
+            </a>
+          )}
+        </div>
+      </section>
+      <section class="side-card">
+        <h2>Top this week <a class="side-more" href="/leaderboard">all →</a></h2>
+        <ol class="mini-board">
+          {map(top, u =>
+            <li>
+              <UserLink user={u} size="xs" />
+              <span class="gain">+{u['gained']}</span>
+            </li>
+          )}
+        </ol>
+      </section>
+      <section class="side-card">
+        <h2>Online now <span class="muted">({count(online)})</span></h2>
+        <div class="online">
+          {map(online, u => <Avatar name={u['name']} hue={u['hue']} size="sm" username={u['username']} />)}
+        </div>
+      </section>
+    </aside>
+  );
+end;
+
+// @Component
+function CategoryGrid(props: TLynVal): TLynNode;
+var
+  tree: TLynVal;
+begin
+  tree := props['tree'];
+  Result := (
+    <div class="category-grid">
+      {map(tree, c =>
+        <section class="category-card" style={'--c: ' + c.GetStr('color')}>
+          <h2>
+            <a href={'/c/' + c.GetStr('slug')}>{c['name']}</a>
+            {if c.GetBool('staffOnly') then <span class="role role-mod">staff</span> else null}
+          </h2>
+          <p>{c['description']}</p>
+          {if count(c['children']) > 0 then
+            <ul class="subcats">
+              {map(c['children'], s =>
+                <li>
+                  <a href={'/c/' + s.GetStr('slug')} style={'--c: ' + s.GetStr('color')}>
+                    <span class="cat-dot"></span>{s['name']}
+                  </a>{' '}
+                  <span class="muted">{s['threadCount']}</span>
+                </li>
+              )}
+            </ul>
+          else null}
+          <div class="category-foot">
+            <span>{ShortNum(c.GetInt('threadCount'))} threads · {ShortNum(c.GetInt('postCount'))} posts</span>
+            {if not c['latest'].IsNull then
+              <a class="latest" href={'/t/' + str(c['latest']['id'])}>Latest: {c['latest']['title']}</a>
+            else null}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+end;

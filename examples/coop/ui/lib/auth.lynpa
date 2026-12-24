@@ -1,0 +1,152 @@
+// @Unit('coop_auth')
+uses coop_store;
+
+function CoopMemberRoleName(const M: TLynVal): AnsiString;
+begin
+  if M.IsNull then Exit('guest');
+  if M.GetBool('isDirector') then Exit('director');
+  if M.GetBool('isEmployee') then
+  begin
+    Result := M.GetStr('staffRole', 'teller');
+    if (Result = '') or (Result = 'none') then Result := 'teller';
+    Exit;
+  end;
+  Result := 'member';
+end;
+
+{ Demo: without a password, which only works while developing }
+procedure CoopBindMemberSession(const M: TLynVal; Demo: Boolean);
+var
+  AuthObj: TLynVal;
+begin
+  if M.IsNull then Exit;
+  AuthObj := LynObj([
+    LynStr('id'), LynInt(M.GetInt('id')),
+    LynStr('name'), LynStr(M.GetStr('name')),
+    LynStr('email'), LynStr(M.GetStr('email')),
+    LynStr('role'), LynStr(CoopMemberRoleName(M))
+  ]);
+  if not Demo then LynAuthLogin(AuthObj)
+  else if not LynAuthDemo(AuthObj) then LynThrow(403, 'Without a password this works only while developing, on this computer.');
+end;
+
+{ The member as the table has it now, not as it was at sign-in }
+function CoopExplicitSessionMember: TLynVal;
+var
+  U: TLynVal;
+begin
+  U := LynAuthUser;
+  if U.IsNull then Exit(LynNull);
+  Result := CoopGetMemberById(U.GetInt('id'));
+end;
+
+function CoopCurrentMember: TLynVal;
+begin
+  Result := CoopExplicitSessionMember;
+  if not Result.IsNull or LynSessionGet('coop_logged_out', LynBool(False)).AsBool(False) then Exit;
+  // While developing, the first visit from this computer is Elena Santos, the Board Chair. Everybody else signs in
+  if not LynAuthDemoAllowed then Exit;
+  Result := CoopGetMemberById(1);
+  if not Result.IsNull then CoopBindMemberSession(Result, True);
+end;
+
+function CoopRequireActiveMember: TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopCurrentMember;
+  if (not M.IsNull) and (M.GetStr('status') = 'active') then
+    Result := M
+  else
+    Result := LynNull;
+end;
+
+function CoopPageMember: TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopCurrentMember;
+  if M.IsNull then
+    LynPageRedirect('/login');
+  if M.GetStr('status') = 'pending' then
+    LynPageRedirect('/pending');
+  Result := M;
+end;
+
+function CoopRoleLabel(const M: TLynVal): AnsiString;
+var
+  Parts: AnsiString;
+begin
+  Parts := '';
+  if M.GetBool('isDirector') then
+    Parts := 'Board: ' + M.GetStr('boardRole');
+  if M.GetBool('isEmployee') then
+  begin
+    if Parts <> '' then Parts := Parts + ' · ';
+    Parts := Parts + 'Staff: ' + M.GetStr('staffRole');
+  end;
+  if Parts = '' then
+  begin
+    if M.GetStr('status') = 'active' then Parts := 'Member'
+    else Parts := 'Pending Member';
+  end;
+  Result := Parts;
+end;
+
+// --- Auth RPCs ---
+
+// @Rpc
+// @Public
+// @RateLimit(10, 60)
+function coopSignIn(const Email, Password: AnsiString): TLynVal;
+var
+  Res, M: TLynVal;
+  NextUrl: AnsiString;
+begin
+  Res := CoopAuthenticateUser(Email, Password);
+  if not Res.GetBool('ok') then Exit(Res);
+  M := Res['member'];
+  CoopBindMemberSession(M, False);
+  if M.GetStr('status') = 'pending' then NextUrl := '/pending' else NextUrl := '/';
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('next'), LynStr(NextUrl)]);
+end;
+
+// @Rpc
+// @Public
+// @RateLimit(5, 60)
+function coopSignUp(const Input: TLynVal): TLynVal;
+var
+  Res, M: TLynVal;
+begin
+  Res := CoopSignupMember(Input);
+  if not Res.GetBool('ok') then Exit(Res);
+  M := Res['member'];
+  CoopBindMemberSession(M, False);
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('next'), LynStr('/pending')]);
+end;
+
+// @Rpc
+// @Public
+function coopSignOut: TLynVal;
+begin
+  LynAuthLogout;
+  LynSessionSet('coop_logged_out', LynBool(True));
+  LynSessionSave;
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('next'), LynStr('/login')]);
+end;
+
+// @Rpc
+// @Public
+function coopSwitchDemo(const Email: AnsiString): TLynVal;
+var
+  Res, M: TLynVal;
+begin
+  if not LynAuthDemoAllowed then LynThrow(403, 'Without a password this works only while developing, on this computer.');
+  Res := CoopQuickDemoLogin(Email);
+  if Res.GetBool('ok') then
+  begin
+    M := Res['member'];
+    CoopBindMemberSession(M, True);
+  end;
+  Result := LynObj([LynStr('ok'), LynBool(True), LynStr('next'), LynStr('/')]);
+end;

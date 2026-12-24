@@ -1,0 +1,46 @@
+uses forum_format, forum_users_notify, forum_data, forum_auth, forum_composer;
+
+// @Page('/new')
+function NewThread(props: TLynVal): TLynNode;
+var
+  user, categories, tagsRaw, knownTags: TLynVal;
+  reqCat, initialCat: Int64;
+  i: SizeInt;
+begin
+  user := PageUser;
+  LynPageTitle('New thread · Agora');
+  categories := PostableCategories(user);
+  reqCat := props.GetInt('category', 0);
+  initialCat := 0;
+  for i := 0 to categories.Len - 1 do
+    if (categories.At[i].GetInt('id') = reqCat) and categories.At[i].GetBool('allowed') then
+    begin
+      initialCat := reqCat;
+      Break;
+    end;
+
+  tagsRaw := AllTags(user);
+  knownTags := LynArr;
+  for i := 0 to tagsRaw.Len - 1 do
+    knownTags.Push(tagsRaw.At[i]['name']);
+
+  Result := (
+    <div class="content-narrow">
+      <div class="page-head"><h1>Start a new thread</h1></div>
+      {if IsSuspended(user) then
+        <div class="notice notice-danger">
+          Your account is suspended until {FormatUtcDateOnly(user.GetInt('suspended_until'))}: {user['suspend_reason']}
+        </div>
+      else
+        <NewThreadForm categories={categories} initialCategory={initialCat} trust={user.GetInt('trust_level')} knownTags={knownTags} />}
+      <aside class="tips">
+        <h2>Tips for a great question</h2>
+        <ul>
+          <li>Say what you are trying to do, what you tried, and what happened instead.</li>
+          <li>Include the smallest code that shows the problem, in a fenced code block.</li>
+          <li>Check the similar threads that appear under the title as you type.</li>
+        </ul>
+      </aside>
+    </div>
+  );
+end;

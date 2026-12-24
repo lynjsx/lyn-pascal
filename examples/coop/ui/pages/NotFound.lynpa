@@ -1,0 +1,23 @@
+// @NotFound
+function NotFound(props: TLynVal): TLynNode;
+begin
+  LynPageTitle('Page Not Found — BayaniCoop');
+  Result := (
+    <div class="auth-page">
+      <div class="auth-card">
+        <div class="brand" style="padding:0; margin-bottom:16px;">
+          <div class="brand-mark">BC</div>
+          <div>
+            <div class="brand-title">BayaniCoop Portal</div>
+            <div class="brand-sub">404 — Page Not Found</div>
+          </div>
+        </div>
+        <p class="muted">We could not find a portal page at <span class="mono">{LynPagePath}</span>.</p>
+        <div class="row-actions" style="margin-top:16px;">
+          <a class="btn btn-primary" href="/">Return to Dashboard</a>
+          <a class="btn" href="/login">Sign In</a>
+        </div>
+      </div>
+    </div>
+  );
+end;

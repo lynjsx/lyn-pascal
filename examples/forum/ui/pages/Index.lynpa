@@ -1,0 +1,71 @@
+uses forum_format, forum_data, forum_auth, forum_ui, forum_sidebar, forum_comp_thread;
+
+// @Page('/')
+function Index(props: TLynVal): TLynNode;
+var
+  viewer, feed, cats: TLynVal;
+  sort, filter, heading, emptyMsg, pageBase: AnsiString;
+  page: Integer;
+  welcome: Boolean;
+begin
+  viewer := CurrentUser;
+  sort := props.GetStr('sort', 'hot');
+  if (sort <> 'hot') and (sort <> 'active') and (sort <> 'new') and (sort <> 'top') and (sort <> 'views') then
+    sort := 'hot';
+  filter := props.GetStr('filter', '');
+  page := Integer(props.GetInt('page', 1));
+  if page < 1 then page := 1;
+  welcome := props.GetBool('welcome', False);
+
+  feed := ThreadFeed(viewer, LynObj([
+    LynStr('sort'), LynStr(sort),
+    LynStr('filter'), LynStr(filter),
+    LynStr('page'), LynInt(page)
+  ]));
+  cats := CategoryTree(viewer);
+
+  if filter = 'following' then
+  begin
+    LynPageTitle('Following · Agora');
+    heading := 'Threads you follow';
+    emptyMsg := 'You aren’t following any threads yet. Reply to one or set it to Watching.';
+  end
+  else if filter = 'unread' then
+  begin
+    LynPageTitle('Unread · Agora');
+    heading := 'Unread threads';
+    emptyMsg := 'Nothing matches this filter.';
+  end
+  else
+  begin
+    LynPageTitle('Agora: questions and conversations about building for the web');
+    heading := 'Latest discussions';
+    emptyMsg := 'Nothing matches this filter.';
+  end;
+  LynPageHead('<meta name="description" content="A community forum for web developers: questions, answers, projects and discussion.">');
+  pageBase := '/?sort=' + sort;
+  if filter <> '' then pageBase := pageBase + '&filter=' + filter;
+
+  Result := (
+    <div class="with-sidebar">
+      <div class="content">
+        {if welcome and (not viewer.IsNull) then
+          <div class="flash flash-success welcome">
+            <strong>Welcome to Agora, {viewer['display_name']}!</strong> You start at trust level 0. Read <a href="/t/1">how the forum works</a>, then say hello or ask your first question.
+          </div>
+        else null}
+        <div class="page-head">
+          <h1>{heading}</h1>
+          <span class="muted">{feed['total']} threads</span>
+        </div>
+        <div class="subcat-strip" style="margin-top:0;margin-bottom:14px">
+          {map(cats, c => <CategoryChip category={c} />)}
+        </div>
+        <FeedTabs base="/" sort={sort} filter={filter} signedIn={not viewer.IsNull} />
+        <ThreadList threads={feed['threads']} empty={emptyMsg} />
+        <Pagination page={page} pages={feed['pages']} base={pageBase} />
+      </div>
+      <ForumSidebar viewer={viewer} />
+    </div>
+  );
+end;

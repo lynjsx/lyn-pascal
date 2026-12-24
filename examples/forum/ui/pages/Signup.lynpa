@@ -1,0 +1,20 @@
+uses forum_auth, forum_comp_auth;
+
+// @Page('/signup')
+function SignupPage(props: TLynVal): TLynNode;
+begin
+  if not CurrentUser.IsNull then
+    LynPageRedirect('/');
+  LynPageTitle('Join · Agora');
+  Result := (
+    <div class="auth-page">
+      <SignupForm />
+    </div>
+  );
+end;
+
+// @Page('/register')
+function RegisterPage(props: TLynVal): TLynNode;
+begin
+  Result := SignupPage(props);
+end;

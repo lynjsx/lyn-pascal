@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Stands in for the assembler of Free Pascal: before the code of each source line, which "fpc -al" names in a comment, it
+puts three instructions that note that the line was run. See tests/coverage.mjs."""
+import os
+import re
+import subprocess
+import sys
+import zlib
+
+args = sys.argv[1:]
+source = next((a for a in args if a.endswith(".s")), None)
+if source and "-c" in args:
+    text = open(source, encoding="latin-1").read()
+    name, code, out, records, lines = None, False, [], [], {}
+    for line in text.split("\n"):
+        out.append(line)
+        # (constants have such comments too)
+        if re.match(r"\s*\.(text|data|const|section|bss|cstring|zerofill|lcomm)\b", line):
+            code = bool(re.match(r"\s*\.(text\b|section\s+__TEXT,\s*__text)", line))
+        m = re.match(r"# \[([\w.]+\.(?:pas|lpr))\]", line)
+        if m:
+            name = m[1]
+            continue
+        m = re.match(r"# \[(\d+)\]", line)
+        if not m or name is None or not code:
+            continue
+        at = 16 * len(records)
+        records.append(f"\t.long {zlib.crc32(name.encode())}, {m[1]}, 0, 0")
+        lines.setdefault(name, set()).add(int(m[1]))
+        # (x16 and x17 belong to nobody between two instructions)
+        out.append(f"\tadrp x16,_lyn_lines@PAGE+{at}\n\tadd x16,x16,_lyn_lines@PAGEOFF+{at}\n\tmov w17,#1\n\tstr w17,[x16, #8]")
+    if records:
+        out.append("\t.section __DATA,__lyncov,regular,no_dead_strip\n\t.align 4\n_lyn_lines:")
+        out += records
+        open(source, "w", encoding="latin-1").write("\n".join(out) + "\n")
+        for name, found in lines.items():
+            with open(os.path.join(os.environ["LYN_COVERAGE"], name + ".lines"), "w") as f:
+                f.write(" ".join(map(str, sorted(found))))
+sys.exit(subprocess.call(["/usr/bin/clang", *args]))

@@ -1,0 +1,17 @@
+uses coop_store, coop_auth, coop_shell, coop_store_ui;
+
+// @Page('/store')
+function Store(props: TLynVal): TLynNode;
+var
+  m, data, badges: TLynVal;
+begin
+  m := CoopPageMember;
+  data := CoopGetStoreData(m.GetInt('id'));
+  badges := CoopGetNavBadges(m.GetInt('id'));
+
+  Result := (
+    <Shell title="Coop Online Store" subtitle="Member-discounted groceries, home essentials & Appliance Loan checkout" activePath="/store" member={data['member']} badges={badges}>
+      <StorePortal initial={data} />
+    </Shell>
+  );
+end;

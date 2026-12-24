@@ -1,0 +1,429 @@
+// @Unit('forum_comp_thread')
+uses forum_format, forum_ui, forum_actions_posts;
+
+// @Component
+function ThreadList(props: TLynVal): TLynNode;
+var
+  threads: TLynVal;
+  emptyText: AnsiString;
+  showCategory: Boolean;
+begin
+  threads := props['threads'];
+  emptyText := props.GetStr('empty', 'No threads here yet.');
+  showCategory := props.GetBool('showCategory', True);
+  if threads.Len = 0 then
+    Exit(<EmptyState title={emptyText} />);
+
+  Result := (
+    <ol class="thread-list">
+      {map(threads, t =>
+        <li class={classes([
+          'thread-row',
+          if (not t['unread'].IsNull) and (t.GetInt('unread', 0) > 0) then 'has-unread' else '',
+          if t['unread'].IsNull then 'is-new' else '',
+          if t.GetBool('pinned') then 'is-pinned' else ''
+        ])}>
+          <div class="thread-votes" title="Score of the opening post">
+            <span class={if t.GetInt('score') > 0 then 'score pos' else 'score'}>{t['score']}</span>
+            <span class="thread-votes-label">votes</span>
+          </div>
+          <div
+            class={classes([
+              'thread-replies',
+              if t.GetBool('solved') then 'solved' else if t.GetInt('replies') = 0 then 'none' else ''
+            ])}
+            title={if t.GetBool('solved') then 'Solved' else 'Replies'}
+          >
+            <span>{if t.GetBool('solved') then '✓ ' else ''}{t['replies']}</span>
+            <span class="thread-votes-label">{if t.GetInt('replies') = 1 then 'reply' else 'replies'}</span>
+          </div>
+          <div class="thread-main">
+            <div class="thread-title-line">
+              {if t.GetBool('pinned') then <span class="pin" title="Pinned">📌</span> else null}
+              {if t.GetBool('locked') then <span class="lock" title="Locked">🔒</span> else null}
+              {if t.GetBool('hasPoll') then <span class="poll-mark" title="Has a poll">📊</span> else null}
+              <a class="thread-title" href={'/t/' + str(t['id']) + StrUtils.IfThen((not t['unread'].IsNull) and (t.GetInt('unread', 0) > 0), '#unread', '')}>{t['title']}</a>
+              {if (not t['unread'].IsNull) and (t.GetInt('unread', 0) > 0) then
+                <a class="unread-pill" href={'/t/' + str(t['id']) + '#unread'} title="New posts since your last visit">{t['unread']} new</a>
+              else null}
+            </div>
+            <p class="thread-excerpt">{t['excerpt']}</p>
+            <div class="thread-meta">
+              {if showCategory then <CategoryChip category={t['category']} /> else null}
+              {map(t['tags'], tg => <TagChip name={tg} />)}
+              <span class="thread-by">
+                <UserLink user={t['author']} size="xs" /> <When ts={t['createdAt']} />
+              </span>
+            </div>
+          </div>
+          <div class="thread-side">
+            <div class="participants" aria-label="Participants">
+              {map(t['participants'], p => <Avatar name={p['name']} hue={p['hue']} size="xs" username={p['username']} />)}
+            </div>
+            <div class="thread-activity">
+              <span title="Views">{ShortNum(t.GetInt('views'))} views</span>
+              <span>last <When ts={t['lastPostAt']} /></span>
+            </div>
+          </div>
+        </li>
+      )}
+    </ol>
+  );
+end;
+
+// @Component
+function FeedTabs(props: TLynVal): TLynNode;
+var
+  base, sort, filter, sep: AnsiString;
+  signedIn: Boolean;
+  tabs, filters: TLynVal;
+begin
+  base := props.GetStr('base', '/');
+  sort := props.GetStr('sort', 'hot');
+  filter := props.GetStr('filter', '');
+  signedIn := props.GetBool('signedIn', False);
+  if Pos('?', base) > 0 then sep := '&' else sep := '?';
+
+  tabs := LynArr([
+    LynObj([LynStr('key'), LynStr('hot'), LynStr('label'), LynStr('Hot')]),
+    LynObj([LynStr('key'), LynStr('active'), LynStr('label'), LynStr('Active')]),
+    LynObj([LynStr('key'), LynStr('new'), LynStr('label'), LynStr('New')]),
+    LynObj([LynStr('key'), LynStr('top'), LynStr('label'), LynStr('Top')])
+  ]);
+
+  filters := LynArr([
+    LynObj([LynStr('key'), LynStr(''), LynStr('label'), LynStr('All')]),
+    LynObj([LynStr('key'), LynStr('unanswered'), LynStr('label'), LynStr('Unanswered')]),
+    LynObj([LynStr('key'), LynStr('unsolved'), LynStr('label'), LynStr('Unsolved')]),
+    LynObj([LynStr('key'), LynStr('solved'), LynStr('label'), LynStr('Solved')])
+  ]);
+  if signedIn then
+  begin
+    filters.Push(LynObj([LynStr('key'), LynStr('following'), LynStr('label'), LynStr('Following')]));
+    filters.Push(LynObj([LynStr('key'), LynStr('unread'), LynStr('label'), LynStr('Unread')]));
+  end;
+
+  Result := (
+    <div class="feed-tabs">
+      <nav class="tabs" aria-label="Sort">
+        {map(tabs, t =>
+          <a
+            class={if sort = t.GetStr('key') then 'tab on' else 'tab'}
+            aria-current={if sort = t.GetStr('key') then 'true' else null}
+            href={base + sep + 'sort=' + t.GetStr('key') + StrUtils.IfThen(filter <> '', '&filter=' + filter, '')}
+          >{t['label']}</a>
+        )}
+      </nav>
+      <nav class="filters" aria-label="Filter">
+        {map(filters, f =>
+          <a
+            class={if filter = f.GetStr('key') then 'chip on' else 'chip'}
+            href={base + sep + 'sort=' + sort + StrUtils.IfThen(f.GetStr('key') <> '', '&filter=' + f.GetStr('key'), '')}
+          >{f['label']}</a>
+        )}
+      </nav>
+    </div>
+  );
+end;
+
+// @Component
+function PollWidget(props: TLynVal): TLynNode;
+var
+  initial, signedIn, canClose, poll, choice, showResults, busy, error: TLynVal;
+begin
+  initial := props['initial'];
+  signedIn := props['signedIn'];
+  canClose := props['canClose'];
+  poll := state(initial);
+  choice := state(initial['myVotes']);
+  showResults := state(LynBool((count(initial['myVotes']) > 0) or truthy(initial['closed'])));
+  busy := state(False);
+  error := state('');
+
+  Result := (
+    <section class="poll" aria-labelledby="poll-q">
+      <div class="poll-head">
+        <h2 id="poll-q" class="poll-q">📊 {poll['question']}</h2>
+        <span class="muted">
+          {poll['voters']} {if poll['voters'] = 1 then 'voter' else 'voters'}
+          {if poll['multiple'] then ' · several choices allowed' else ''}
+          {if poll['closed'] then ' · closed' else ''}
+        </span>
+      </div>
+      {showResults ? (
+        <ul class="poll-results">
+          {map(poll['options'], o =>
+            <li class={classes([
+              ((o['votes'] > 0) and (not some(poll['options'], x => x['votes'] > o['votes']))) ? 'leader' : '',
+              includes(poll['myVotes'], o['id']) ? 'mine' : ''
+            ])}>
+              <div
+                class="poll-bar"
+                style={'--w: ' + str((sum(map(poll['options'], x => x['votes'])) > 0) ? round(num(o['votes']) * 100 / sum(map(poll['options'], x => x['votes']))) : 0) + '%'}
+              ></div>
+              <span class="poll-label">{includes(poll['myVotes'], o['id']) ? '✓ ' : ''}{o['label']}</span>
+              <span class="poll-pct">
+                {(sum(map(poll['options'], x => x['votes'])) > 0) ? round(num(o['votes']) * 100 / sum(map(poll['options'], x => x['votes']))) : 0}% · {o['votes']}
+              </span>
+            </li>
+          )}
+        </ul>
+      ) : (
+        <div class="poll-options" role={poll['multiple'] ? 'group' : 'radiogroup'}>
+          {map(poll['options'], o =>
+            <label class={includes(choice, o['id']) ? 'poll-option on' : 'poll-option'}>
+              <input
+                type={poll['multiple'] ? 'checkbox' : 'radio'}
+                name="poll-choice"
+                checked={includes(choice, o['id'])}
+                disabled={not signedIn}
+                onChange={procedure begin
+                  if poll['multiple'] then begin
+                    if includes(choice, o['id']) then begin
+                      choice := filter(choice, c => c <> o['id']);
+                    end else begin
+                      choice := push(choice, o['id']);
+                    end;
+                  end else begin
+                    choice := [o['id']];
+                  end;
+                end}
+              />
+              {o['label']}
+            </label>
+          )}
+        </div>
+      )}
+      {(error <> '') ? (<div class="flash flash-danger">{error}</div>) : null}
+      <div class="poll-actions">
+        {((not showResults) and signedIn) ? (
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            disabled={busy or (count(choice) = 0)}
+            onClick={procedure begin
+              busy := true;
+              error := '';
+              try begin
+                poll := votePoll(poll['id'], choice);
+                showResults := true;
+              end catch(ex) begin
+                error := ex.message;
+              end;
+              busy := false;
+            end}
+          >Vote</button>
+        ) : null}
+        {((not signedIn) and (not showResults)) ? (<a class="btn btn-sm" href="/login">Sign in to vote</a>) : null}
+        <button type="button" class="link-btn" onClick={procedure begin showResults := not showResults; end}>
+          {showResults ? (poll['closed'] ? '' : 'Change my vote') : 'Show results'}
+        </button>
+        {canClose ? (
+          <button
+            type="button"
+            class="link-btn"
+            onClick={procedure begin
+              poll := closePoll(poll['id'], not poll['closed']);
+              showResults := true;
+            end}
+          >{poll['closed'] ? 'Reopen poll' : 'Close poll'}</button>
+        ) : null}
+      </div>
+    </section>
+  );
+end;
+
+// @Component
+function ThreadTools(props: TLynVal): TLynNode;
+var
+  threadId, title, tagsStr, subscription, staff, canEdit, pinned, locked, categoryId, categories, canDelete: TLynVal;
+  level, panel, newTitle, newTags, moveTo, error, busy: TLynVal;
+begin
+  threadId := props['threadId'];
+  title := props['title'];
+  tagsStr := LynStr(join(props['tags'], ', '));
+  subscription := props['subscription'];
+  staff := props['staff'];
+  canEdit := LynBool(props.GetBool('staff') or (props.GetBool('isAuthor') and (not props.GetBool('locked'))));
+  pinned := props['pinned'];
+  locked := props['locked'];
+  categoryId := props['categoryId'];
+  categories := props['categories'];
+  canDelete := props['canDelete'];
+
+  level := state(subscription);
+  panel := state('');
+  newTitle := state(title);
+  newTags := state(tagsStr);
+  moveTo := state(categoryId);
+  error := state('');
+  busy := state(False);
+
+  Result := (
+    <div class="thread-tools">
+      <label class="notify-level">
+        <span class="sr-only">Notifications for this thread</span>
+        <select
+          class="input input-sm"
+          value={level}
+          onChange={procedure(e) begin
+            let prev := level;
+            level := e.target.value;
+            try begin
+              level := setThreadNotify(threadId, level);
+            end catch(ex) begin
+              level := prev;
+              error := ex.message;
+            end;
+          end}
+        >
+          <option value="watching">🔔 Watching: every post</option>
+          <option value="tracking">👁 Tracking: unread count</option>
+          <option value="normal">Normal: mentions and replies</option>
+          <option value="muted">🔕 Muted: nothing</option>
+        </select>
+      </label>
+      {canEdit ? (
+        <button type="button" class="btn btn-sm" onClick={procedure begin if panel = 'edit' then begin panel := ''; end else begin panel := 'edit'; end; end}>Edit title &amp; tags</button>
+      ) : null}
+      {staff ? (
+        <>
+          <button type="button" class="btn btn-sm" disabled={busy} onClick={procedure begin busy := true; let dst := moderateThread(threadId, { pinned: not pinned }); navigate(dst); end}>
+            {pinned ? 'Unpin' : '📌 Pin'}
+          </button>
+          <button type="button" class="btn btn-sm" disabled={busy} onClick={procedure begin busy := true; let dst := moderateThread(threadId, { locked: not locked }); navigate(dst); end}>
+            {locked ? '🔓 Unlock' : '🔒 Lock'}
+          </button>
+          <button type="button" class="btn btn-sm" onClick={procedure begin if panel = 'move' then begin panel := ''; end else begin panel := 'move'; end; end}>Move</button>
+        </>
+      ) : null}
+      {canDelete ? (
+        <button
+          type="button"
+          class="btn btn-sm btn-danger"
+          onClick={procedure begin
+            let reason := '';
+            if staff then begin
+              reason := prompt('Reason for deleting the thread (sent to the author):', '');
+            end;
+            if (reason <> null) and confirm('Delete this thread?') then begin
+              try begin
+                let dst := deleteWholeThread(threadId, str(reason));
+                navigate(dst);
+              end catch(ex) begin
+                error := ex.message;
+              end;
+            end;
+          end}
+        >Delete</button>
+      ) : null}
+
+      {(error <> '') ? (<div class="flash flash-danger">{error}</div>) : null}
+
+      {(panel = 'edit') ? (
+        <form
+          class="panel tools-panel"
+          onSubmit={procedure(e) begin
+            e.preventDefault();
+            busy := true;
+            try begin
+              let dst := moderateThread(threadId, { title: newTitle, tags: splitString(newTags, ',') });
+              panel := '';
+              navigate(dst);
+            end catch(ex) begin
+              error := ex.message;
+            end;
+            busy := false;
+          end}
+        >
+          <label>Title <input class="input" value={newTitle} onInput={procedure(e) begin newTitle := e.target.value; end} /></label>
+          <label>Tags, comma separated <input class="input" value={newTags} onInput={procedure(e) begin newTags := e.target.value; end} /></label>
+          <div class="edit-row">
+            <button type="button" class="btn btn-ghost btn-sm" onClick={procedure begin panel := ''; end}>Cancel</button>
+            <button type="submit" class="btn btn-primary btn-sm" disabled={busy}>Save</button>
+          </div>
+        </form>
+      ) : null}
+
+      {(panel = 'move') ? (
+        <div class="panel tools-panel">
+          <label>
+            Move to
+            <select class="input" value={str(moveTo)} onChange={procedure(e) begin moveTo := strToIntDef(e.target.value, 0); end}>
+              {map(categories, c => <option value={c['id']}>{c['label']}</option>)}
+            </select>
+          </label>
+          <div class="edit-row">
+            <button type="button" class="btn btn-ghost btn-sm" onClick={procedure begin panel := ''; end}>Cancel</button>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              disabled={busy or (moveTo = categoryId)}
+              onClick={procedure begin busy := true; let dst := moderateThread(threadId, { categoryId: moveTo }); navigate(dst); end}
+            >Move thread</button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+end;
+
+// @Component
+function LiveBanner(props: TLynVal): TLynNode;
+var
+  threadId, lastNumber, lastPage: TLynVal;
+  isLive, timer, seen, fresh, authors, error: TLynVal;
+begin
+  threadId := props['threadId'];
+  lastNumber := props['lastNumber'];
+  lastPage := props['lastPage'];
+  isLive := state(False);
+  timer := state(0);
+  seen := state(lastNumber);
+  fresh := state(0);
+  authors := state(LynArr);
+  error := state('');
+
+  Result := (
+    <div class={if fresh > 0 then 'live-banner has-new' else 'live-banner'} aria-live="polite">
+      <button
+        type="button"
+        class={if isLive then 'live-toggle on' else 'live-toggle'}
+        aria-pressed={if isLive then 'true' else 'false'}
+        onClick={procedure begin
+          isLive := not isLive;
+          clearInterval(timer);
+          if isLive then begin
+            timer := setInterval(() => begin
+              try begin
+                let p := pulse(threadId, seen);
+                fresh := p['count'];
+                authors := p['authors'];
+                error := '';
+              end catch(ex) begin
+                error := 'Live updates paused: ' + ex.message;
+              end;
+            end, 8000);
+          end;
+        end}
+      >
+        <span class="live-dot" aria-hidden="true"></span>{if isLive then 'Live' else 'Go live'}
+      </button>
+      <span class="live-text">
+        {(fresh > 0) ? (
+          <>
+            {fresh}{(fresh = 1) ? ' new reply' : ' new replies'} from {join(slice(authors, 0, 3), ', ')}{(count(authors) > 3) ? ' and others' : ''}
+          </>
+        ) : (isLive ? 'Watching for new replies every 8 seconds…' : 'Turn on to see new replies as they are posted.')}
+      </span>
+      {(fresh > 0) ? (
+        <a
+          class="btn btn-primary btn-sm"
+          href={'/t/' + str(threadId) + '?page=' + str(lastPage) + '#p' + str(seen + 1)}
+          onClick={procedure begin fresh := 0; end}
+        >Show</a>
+      ) : null}
+      {(error <> '') ? (<span class="live-error">{error}</span>) : null}
+    </div>
+  );
+end;

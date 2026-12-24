@@ -1,0 +1,900 @@
+// @Unit('roster_scheduler')
+
+// Core domain engine for ShiftGrid (Lyn Pascal native port):
+// - Week calendar math & shift duration calculation (including overnight wrap-around)
+// - Conflict detection (overlapping shifts, approved time-off, clopening rest-gap < 10h, overtime)
+// - Labor budget & 1.5x overtime cost calculation
+// - Constraint-aware greedy Auto-Scheduler (runs inside Lyn Queue with live job progress)
+// - Weekly Payroll CSV exporter (runs inside Lyn Queue with live job progress)
+// - Idempotent SQLite schema + realistic demo database seeder
+
+function roster_parse_iso_date(const s: AnsiString; out dt: TDateTime): Boolean;
+var
+  parts: TStringArray;
+  y, m, d: Integer;
+begin
+  Result := False;
+  dt := Date;
+  if Length(Trim(s)) <> 10 then Exit;
+  parts := SplitString(Trim(s), '-');
+  if Length(parts) <> 3 then Exit;
+  y := StrToIntDef(parts[0], 0);
+  m := StrToIntDef(parts[1], 0);
+  d := StrToIntDef(parts[2], 0);
+  if (y < 1970) or (y > 2100) or (m < 1) or (m > 12) or (d < 1) or (d > 31) then Exit;
+  Result := TryEncodeDate(Word(y), Word(m), Word(d), dt);
+end;
+
+function roster_format_iso_date(dt: TDateTime): AnsiString;
+begin
+  Result := FormatDateTime('yyyy-mm-dd', dt);
+end;
+
+function roster_monday_of(const dateStr: AnsiString): AnsiString;
+var
+  dt: TDateTime;
+  dow: Word;
+begin
+  if not roster_parse_iso_date(dateStr, dt) then
+    dt := Date;
+  dow := DayOfTheWeek(dt); // 1 = Monday .. 7 = Sunday
+  if dow > 1 then
+    dt := IncDay(dt, -(dow - 1));
+  Result := roster_format_iso_date(dt);
+end;
+
+function roster_add_days(const isoDate: AnsiString; deltaDays: Integer): AnsiString;
+var
+  dt: TDateTime;
+begin
+  if not roster_parse_iso_date(isoDate, dt) then
+    dt := Date;
+  Result := roster_format_iso_date(IncDay(dt, deltaDays));
+end;
+
+function roster_shift_week(const monday: AnsiString; deltaWeeks: Integer): AnsiString;
+begin
+  Result := roster_add_days(roster_monday_of(monday), deltaWeeks * 7);
+end;
+
+function roster_short_dow(dowNum: Word): AnsiString;
+begin
+  case dowNum of
+    1: Result := 'Mon';
+    2: Result := 'Tue';
+    3: Result := 'Wed';
+    4: Result := 'Thu';
+    5: Result := 'Fri';
+    6: Result := 'Sat';
+    7: Result := 'Sun';
+  else
+    Result := 'Mon';
+  end;
+end;
+
+function roster_short_month(mNum: Word): AnsiString;
+begin
+  case mNum of
+    1: Result := 'Jan';
+    2: Result := 'Feb';
+    3: Result := 'Mar';
+    4: Result := 'Apr';
+    5: Result := 'May';
+    6: Result := 'Jun';
+    7: Result := 'Jul';
+    8: Result := 'Aug';
+    9: Result := 'Sep';
+    10: Result := 'Oct';
+    11: Result := 'Nov';
+    12: Result := 'Dec';
+  else
+    Result := 'Jan';
+  end;
+end;
+
+function roster_week_days(const monday: AnsiString): TLynVal;
+var
+  startDt, curDt: TDateTime;
+  todayStr, iso, dowStr, monStr: AnsiString;
+  i: Integer;
+  y, m, d, n: Word;
+begin
+  Result := LynArr;
+  if not roster_parse_iso_date(roster_monday_of(monday), startDt) then
+    startDt := Date;
+  todayStr := roster_format_iso_date(Date);
+  for i := 0 to 6 do
+  begin
+    curDt := IncDay(startDt, i);
+    iso := roster_format_iso_date(curDt);
+    DecodeDate(curDt, y, m, d);
+    n := DayOfTheWeek(curDt);
+    dowStr := roster_short_dow(n);
+    monStr := roster_short_month(m);
+    Result.Push(LynObj([
+      LynStr('date'), LynStr(iso),
+      LynStr('dow'), LynStr(dowStr),
+      LynStr('dayNum'), LynStr(IntToStr(d)),
+      LynStr('month'), LynStr(monStr),
+      LynStr('label'), LynStr(dowStr + ', ' + monStr + ' ' + IntToStr(d)),
+      LynStr('isWeekend'), LynBool(n >= 6),
+      LynStr('isToday'), LynBool(iso = todayStr)
+    ]));
+  end;
+end;
+
+function roster_week_range_label(const monday: AnsiString): AnsiString;
+var
+  startDt, endDt: TDateTime;
+  sy, sm, sd, ey, em, ed: Word;
+begin
+  if not roster_parse_iso_date(roster_monday_of(monday), startDt) then
+    startDt := Date;
+  endDt := IncDay(startDt, 6);
+  DecodeDate(startDt, sy, sm, sd);
+  DecodeDate(endDt, ey, em, ed);
+  if (sy = ey) and (sm = em) then
+    Result := roster_short_month(sm) + ' ' + IntToStr(sd) + ' – ' + IntToStr(ed) + ', ' + IntToStr(sy)
+  else
+    Result := roster_short_month(sm) + ' ' + IntToStr(sd) + ' – ' + roster_short_month(em) + ' ' + IntToStr(ed) + ', ' + IntToStr(ey);
+end;
+
+function roster_time_to_mins(const hhmm: AnsiString): Integer;
+var
+  t: AnsiString;
+  colonPos, h, m: Integer;
+begin
+  Result := 0;
+  t := Trim(hhmm);
+  colonPos := Pos(':', t);
+  if colonPos <= 1 then Exit;
+  h := StrToIntDef(Copy(t, 1, colonPos - 1), 0);
+  m := StrToIntDef(Copy(t, colonPos + 1, 2), 0);
+  if h < 0 then h := 0 else if h > 23 then h := 23;
+  if m < 0 then m := 0 else if m > 59 then m := 59;
+  Result := h * 60 + m;
+end;
+
+function roster_round2(v: Double): Double;
+begin
+  Result := Round(v * 100.0) / 100.0;
+end;
+
+function roster_round1(v: Double): Double;
+begin
+  Result := Round(v * 10.0) / 10.0;
+end;
+
+function roster_paid_hours(const startTime, endTime: AnsiString; breakMins: Integer): Double;
+var
+  s, e, worked: Integer;
+begin
+  s := roster_time_to_mins(startTime);
+  e := roster_time_to_mins(endTime);
+  if e <= s then
+    e := e + 1440; // overnight shift wraps past midnight
+  if breakMins < 0 then breakMins := 0;
+  worked := (e - s) - breakMins;
+  if worked < 0 then worked := 0;
+  Result := roster_round2(worked / 60.0);
+end;
+
+function roster_shift_interval(const workDate, startTime, endTime: AnsiString; out startMin, endMin: Int64): Boolean;
+var
+  dt: TDateTime;
+  baseMin: Int64;
+  sMin, eMin: Integer;
+begin
+  Result := False;
+  startMin := 0;
+  endMin := 0;
+  if not roster_parse_iso_date(workDate, dt) then Exit;
+  baseMin := DateTimeToUnix(dt, False) div 60;
+  sMin := roster_time_to_mins(startTime);
+  eMin := roster_time_to_mins(endTime);
+  if eMin <= sMin then
+    eMin := eMin + 1440;
+  startMin := baseMin + sMin;
+  endMin := baseMin + eMin;
+  Result := True;
+end;
+
+function roster_check_conflicts(employeeId: Int64; const workDate, startTime, endTime: AnsiString; breakMins: Integer; ignoreShiftId: Int64): TLynVal;
+var
+  hard, warnings, emp, off, nearby, weekShifts, s, ws: TLynVal;
+  prevDate, nextDate, monday, sunday, empName, typeLabel: AnsiString;
+  newStart, newEnd, sStart, sEnd, gapMins: Int64;
+  gapHours, weekHours, over: Double;
+  cap: Int64;
+  i: SizeInt;
+begin
+  hard := LynArr;
+  warnings := LynArr;
+
+  emp := DbTable('employees').Where('id', LynInt(employeeId)).First;
+  if emp.IsNull then
+  begin
+    hard.Push(LynStr('Employee not found.'));
+    Exit(LynObj([LynStr('hard'), hard, LynStr('warnings'), warnings]));
+  end;
+  empName := emp.GetStr('name', 'Employee');
+  if emp.GetInt('active', 0) <> 1 then
+    hard.Push(LynStr(empName + ' is marked inactive.'));
+
+  // 1. Approved time-off check
+  off := DbTable('time_off')
+    .Where('employee_id', LynInt(employeeId))
+    .Where('status', LynStr('approved'))
+    .Where('start_date', '<=', LynStr(workDate))
+    .Where('end_date', '>=', LynStr(workDate))
+    .First;
+  if not off.IsNull then
+  begin
+    typeLabel := UpperCase(off.GetStr('type', 'pto'));
+    hard.Push(LynStr(empName + ' has approved ' + typeLabel + ' (' + off.GetStr('start_date') + ' to ' + off.GetStr('end_date') + ').'));
+  end;
+
+  // 2. Overlap + clopening rest gap check across [workDate - 1, workDate + 1]
+  prevDate := roster_add_days(workDate, -1);
+  nextDate := roster_add_days(workDate, 1);
+  if roster_shift_interval(workDate, startTime, endTime, newStart, newEnd) then
+  begin
+    nearby := DbTable('shifts')
+      .Where('employee_id', LynInt(employeeId))
+      .Where('work_date', '>=', LynStr(prevDate))
+      .Where('work_date', '<=', LynStr(nextDate))
+      .Get;
+    for i := 0 to nearby.Len - 1 do
+    begin
+      s := nearby.At[i];
+      if (ignoreShiftId > 0) and (s.GetInt('id', 0) = ignoreShiftId) then Continue;
+      if not roster_shift_interval(s.GetStr('work_date'), s.GetStr('start_time'), s.GetStr('end_time'), sStart, sEnd) then Continue;
+      if (newStart < sEnd) and (sStart < newEnd) then
+      begin
+        hard.Push(LynStr('Overlaps existing shift on ' + s.GetStr('work_date') + ' (' + s.GetStr('start_time') + '–' + s.GetStr('end_time') + ').'));
+        Continue;
+      end;
+      if newStart >= sEnd then gapMins := newStart - sEnd
+      else gapMins := sStart - newEnd;
+      gapHours := roster_round1(gapMins / 60.0);
+      if gapHours < 10.0 then
+        warnings.Push(LynStr('Short turnaround (' + LynFormatFloat('0.0', gapHours) + 'h rest vs 10h policy) near ' + s.GetStr('work_date') + ' ' + s.GetStr('start_time') + '–' + s.GetStr('end_time') + '.'));
+    end;
+  end;
+
+  // 3. Weekly overtime check
+  monday := roster_monday_of(workDate);
+  sunday := roster_add_days(monday, 6);
+  weekShifts := DbTable('shifts')
+    .Where('employee_id', LynInt(employeeId))
+    .Where('work_date', '>=', LynStr(monday))
+    .Where('work_date', '<=', LynStr(sunday))
+    .Get;
+  weekHours := roster_paid_hours(startTime, endTime, breakMins);
+  for i := 0 to weekShifts.Len - 1 do
+  begin
+    ws := weekShifts.At[i];
+    if (ignoreShiftId > 0) and (ws.GetInt('id', 0) = ignoreShiftId) then Continue;
+    weekHours := weekHours + roster_paid_hours(ws.GetStr('start_time'), ws.GetStr('end_time'), Integer(ws.GetInt('break_mins', 0)));
+  end;
+  cap := emp.GetInt('max_hours_week', 40);
+  if weekHours > cap then
+  begin
+    over := roster_round1(weekHours - cap);
+    warnings.Push(LynStr('Exceeds ' + empName + '''s ' + IntToStr(cap) + 'h weekly cap by ' + LynFormatFloat('0.0', over) + 'h (1.5× overtime applies).'));
+  end;
+
+  Result := LynObj([LynStr('hard'), hard, LynStr('warnings'), warnings]);
+end;
+
+function roster_audit(const actor, action, summary: AnsiString): Boolean;
+begin
+  DbTable('audit_logs').Insert(LynObj([
+    LynStr('actor_name'), LynStr(actor),
+    LynStr('action'), LynStr(action),
+    LynStr('summary'), LynStr(summary),
+    LynStr('created_at'), LynInt(DateTimeToUnix(Now, False))
+  ]));
+  LynLivePublish('audit_logs', LynObj([LynStr('action'), LynStr(action)]));
+  Result := True;
+end;
+
+function roster_export_dir: AnsiString;
+var
+  baseDir: AnsiString;
+begin
+  baseDir := GLynConfig.RootDir;
+  if baseDir = '' then baseDir := ExpandFileName('.');
+  Result := LynJoinPath(baseDir, 'storage/exports');
+end;
+
+function roster_holidays_for(yearNum: Integer; const country: AnsiString): TLynVal;
+var
+  c, yStr, curMon, curSun, curWed: AnsiString;
+  hasCurrentWeek: Boolean;
+  i: SizeInt;
+  dStr: AnsiString;
+  procedure AddH(const dt, localNm, nm: AnsiString);
+  begin
+    Result.Push(LynObj([
+      LynStr('date'), LynStr(dt),
+      LynStr('localName'), LynStr(localNm),
+      LynStr('name'), LynStr(nm)
+    ]));
+  end;
+begin
+  Result := LynArr;
+  if (yearNum < 2000) or (yearNum > 2100) then
+    yearNum := YearOf(Date);
+  yStr := IntToStr(yearNum);
+  c := UpperCase(Trim(country));
+  if c = 'PH' then
+  begin
+    AddH(yStr + '-01-01', 'New Year''s Day', 'New Year''s Day');
+    AddH(yStr + '-04-09', 'Araw ng Kagitingan', 'Day of Valor');
+    AddH(yStr + '-05-01', 'Labor Day', 'Labor Day');
+    AddH(yStr + '-06-12', 'Independence Day', 'Independence Day');
+    AddH(yStr + '-11-30', 'Bonifacio Day', 'Bonifacio Day');
+    AddH(yStr + '-12-25', 'Christmas Day', 'Christmas Day');
+    AddH(yStr + '-12-30', 'Rizal Day', 'Rizal Day');
+  end
+  else if c = 'GB' then
+  begin
+    AddH(yStr + '-01-01', 'New Year''s Day', 'New Year''s Day');
+    AddH(yStr + '-05-04', 'Early May Bank Holiday', 'Early May Bank Holiday');
+    AddH(yStr + '-08-31', 'Summer Bank Holiday', 'Summer Bank Holiday');
+    AddH(yStr + '-12-25', 'Christmas Day', 'Christmas Day');
+    AddH(yStr + '-12-26', 'Boxing Day', 'Boxing Day');
+  end
+  else
+  begin
+    AddH(yStr + '-01-01', 'New Year''s Day', 'New Year''s Day');
+    AddH(yStr + '-05-25', 'Memorial Day', 'Memorial Day');
+    AddH(yStr + '-06-19', 'Juneteenth', 'Juneteenth');
+    AddH(yStr + '-07-04', 'Independence Day', 'Independence Day');
+    AddH(yStr + '-09-07', 'Labor Day', 'Labor Day');
+    AddH(yStr + '-11-11', 'Veterans Day', 'Veterans Day');
+    AddH(yStr + '-11-26', 'Thanksgiving Day', 'Thanksgiving Day');
+    AddH(yStr + '-12-25', 'Christmas Day', 'Christmas Day');
+  end;
+
+  // Ensure current week shows a Regional Operations Holiday badge when no federal holiday falls in it
+  curMon := roster_monday_of('');
+  curSun := roster_add_days(curMon, 6);
+  curWed := roster_add_days(curMon, 2);
+  hasCurrentWeek := False;
+  for i := 0 to Result.Len - 1 do
+  begin
+    dStr := Result.At[i].GetStr('date');
+    if (dStr >= curMon) and (dStr <= curSun) then
+    begin
+      hasCurrentWeek := True;
+      Break;
+    end;
+  end;
+  if (not hasCurrentWeek) and (Copy(curWed, 1, 4) = yStr) then
+    AddH(curWed, 'Facility Safety Day (1.5×)', 'Facility Safety Day');
+end;
+
+function roster_build_payroll_csv(const week: AnsiString; out totalCost, totalOt: Double; out rowCount: Integer): AnsiString;
+var
+  monday, sunday, deptName, eidKey: AnsiString;
+  depts, deptMap, employees, shifts, s, emp, hoursByEmp, countByEmp: TLynVal;
+  i: SizeInt;
+  hrs, cap, regHrs, otHrs, rate, regPay, otPay, totPay: Double;
+  sb: TStringBuilder;
+begin
+  monday := roster_monday_of(week);
+  sunday := roster_add_days(monday, 6);
+
+  depts := DbTable('departments').Get;
+  deptMap := LynObj;
+  for i := 0 to depts.Len - 1 do
+    deptMap[IntToStr(depts.At[i].GetInt('id'))] := depts.At[i];
+
+  employees := DbTable('employees').Where('active', LynInt(1)).OrderBy('department_id', 'ASC').OrderBy('name', 'ASC').Get;
+  shifts := DbTable('shifts')
+    .Where('work_date', '>=', LynStr(monday))
+    .Where('work_date', '<=', LynStr(sunday))
+    .Get;
+
+  hoursByEmp := LynObj;
+  countByEmp := LynObj;
+  for i := 0 to shifts.Len - 1 do
+  begin
+    s := shifts.At[i];
+    if s['employee_id'].IsNull then Continue;
+    eidKey := IntToStr(s.GetInt('employee_id'));
+    hrs := hoursByEmp.GetFloat(eidKey, 0.0) + roster_paid_hours(s.GetStr('start_time'), s.GetStr('end_time'), Integer(s.GetInt('break_mins', 0)));
+    hoursByEmp[eidKey] := LynFloat(hrs);
+    countByEmp[eidKey] := LynInt(countByEmp.GetInt(eidKey, 0) + 1);
+  end;
+
+  totalCost := 0.0;
+  totalOt := 0.0;
+  rowCount := Integer(employees.Len);
+
+  sb := TStringBuilder.Create(1024);
+  try
+    sb.Append('Employee,Department,Role,Shifts,Regular Hours,Overtime Hours,Hourly Rate,Regular Pay,Overtime Pay,Total Pay' + #10);
+    for i := 0 to employees.Len - 1 do
+    begin
+      emp := employees.At[i];
+      eidKey := IntToStr(emp.GetInt('id'));
+      hrs := roster_round2(hoursByEmp.GetFloat(eidKey, 0.0));
+      cap := emp.GetFloat('max_hours_week', 40.0);
+      if hrs <= cap then regHrs := hrs else regHrs := cap;
+      if hrs > cap then otHrs := roster_round2(hrs - cap) else otHrs := 0.0;
+      rate := emp.GetFloat('hourly_rate', 28.0);
+      regPay := roster_round2(regHrs * rate);
+      otPay := roster_round2(otHrs * rate * 1.5);
+      totPay := roster_round2(regPay + otPay);
+      totalCost := totalCost + totPay;
+      totalOt := totalOt + otHrs;
+
+      if deptMap.Has(IntToStr(emp.GetInt('department_id'))) then
+        deptName := deptMap[IntToStr(emp.GetInt('department_id'))].GetStr('name', 'General')
+      else
+        deptName := 'General';
+
+      sb.Append(
+        LynSafeCsvCell(emp.GetStr('name')) + ',' +
+        LynSafeCsvCell(deptName) + ',' +
+        LynSafeCsvCell(emp.GetStr('title')) + ',' +
+        IntToStr(countByEmp.GetInt(eidKey, 0)) + ',' +
+        LynFormatFloat('0.00', regHrs) + ',' +
+        LynFormatFloat('0.00', otHrs) + ',' +
+        LynFormatFloat('0.00', rate) + ',' +
+        LynFormatFloat('0.00', regPay) + ',' +
+        LynFormatFloat('0.00', otPay) + ',' +
+        LynFormatFloat('0.00', totPay) + #10
+      );
+    end;
+    totalCost := roster_round2(totalCost);
+    totalOt := roster_round2(totalOt);
+    Result := sb.ToString;
+  finally
+    sb.Free;
+  end;
+end;
+
+function roster_run_auto_schedule_job(JobId: Int64; const Payload: TLynVal): TLynVal;
+var
+  monday, sunday, actor, newNotes: AnsiString;
+  openShifts, employees, details, shift, emp, check, empShifts, best: TLynVal;
+  total, assigned, unfilled, pct: Integer;
+  idx, j, k: SizeInt;
+  deptId, empId: Int64;
+  hours, curHours, score, bestScore, sameDeptPen, warnPen, otPen: Double;
+begin
+  monday := roster_monday_of(Payload.GetStr('week', ''));
+  sunday := roster_add_days(monday, 6);
+  actor := Payload.GetStr('actor', 'Auto-Scheduler');
+
+  LynQueueUpdateProgress(JobId, 10, 'Scanning open shifts for week of ' + monday + '...');
+
+  openShifts := DbTable('shifts')
+    .Where('work_date', '>=', LynStr(monday))
+    .Where('work_date', '<=', LynStr(sunday))
+    .WhereNull('employee_id')
+    .OrderBy('work_date', 'ASC')
+    .OrderBy('start_time', 'ASC')
+    .Get;
+
+  total := Integer(openShifts.Len);
+  details := LynArr;
+  if total = 0 then
+  begin
+    LynQueueUpdateProgress(JobId, 100, 'All shifts in this week are already staffed!');
+    Exit(LynObj([
+      LynStr('week'), LynStr(monday),
+      LynStr('assigned'), LynInt(0),
+      LynStr('unfilled'), LynInt(0),
+      LynStr('details'), details
+    ]));
+  end;
+
+  employees := DbTable('employees').Where('active', LynInt(1)).OrderBy('id', 'ASC').Get;
+  assigned := 0;
+  unfilled := 0;
+
+  for idx := 0 to openShifts.Len - 1 do
+  begin
+    shift := openShifts.At[idx];
+    deptId := shift.GetInt('department_id');
+    hours := roster_paid_hours(shift.GetStr('start_time'), shift.GetStr('end_time'), Integer(shift.GetInt('break_mins', 0)));
+
+    best := LynNull;
+    bestScore := 1.0e18;
+
+    for j := 0 to employees.Len - 1 do
+    begin
+      emp := employees.At[j];
+      empId := emp.GetInt('id');
+      check := roster_check_conflicts(empId, shift.GetStr('work_date'), shift.GetStr('start_time'), shift.GetStr('end_time'), Integer(shift.GetInt('break_mins', 0)), 0);
+      if check['hard'].Len > 0 then Continue;
+
+      empShifts := DbTable('shifts')
+        .Where('employee_id', LynInt(empId))
+        .Where('work_date', '>=', LynStr(monday))
+        .Where('work_date', '<=', LynStr(sunday))
+        .Get;
+      curHours := 0.0;
+      for k := 0 to empShifts.Len - 1 do
+        curHours := curHours + roster_paid_hours(empShifts.At[k].GetStr('start_time'), empShifts.At[k].GetStr('end_time'), Integer(empShifts.At[k].GetInt('break_mins', 0)));
+
+      if emp.GetInt('department_id') = deptId then sameDeptPen := 0.0 else sameDeptPen := 40.0;
+      warnPen := check['warnings'].Len * 25.0;
+      if (curHours + hours) > emp.GetFloat('max_hours_week', 40.0) then otPen := 50.0 else otPen := 0.0;
+      score := curHours + sameDeptPen + warnPen + otPen;
+      if score < bestScore then
+      begin
+        bestScore := score;
+        best := emp;
+      end;
+    end;
+
+    if not best.IsNull then
+    begin
+      newNotes := Trim(shift.GetStr('notes', '') + ' [Auto-filled]');
+      DbTable('shifts').Where('id', shift['id']).Update(LynObj([
+        LynStr('employee_id'), best['id'],
+        LynStr('status'), LynStr('draft'),
+        LynStr('notes'), LynStr(newNotes)
+      ]));
+      Inc(assigned);
+      details.Push(LynStr(shift.GetStr('work_date') + ' ' + shift.GetStr('start_time') + '-' + shift.GetStr('end_time') + ' -> ' + best.GetStr('name')));
+    end
+    else
+    begin
+      Inc(unfilled);
+      details.Push(LynStr(shift.GetStr('work_date') + ' ' + shift.GetStr('start_time') + '-' + shift.GetStr('end_time') + ' -> No conflict-free candidate'));
+    end;
+
+    pct := 15 + Round(((idx + 1) / total) * 80);
+    if pct > 95 then pct := 95;
+    LynQueueUpdateProgress(JobId, pct, 'Evaluated ' + IntToStr(idx + 1) + ' / ' + IntToStr(total) + ' open shifts (' + IntToStr(assigned) + ' assigned)');
+  end;
+
+  roster_audit(actor, 'auto_schedule', 'Auto-filled ' + IntToStr(assigned) + '/' + IntToStr(total) + ' open shifts for week of ' + monday);
+  LynQueueUpdateProgress(JobId, 100, 'Done: ' + IntToStr(assigned) + ' shift(s) assigned, ' + IntToStr(unfilled) + ' left open.');
+
+  Result := LynObj([
+    LynStr('week'), LynStr(monday),
+    LynStr('assigned'), LynInt(assigned),
+    LynStr('unfilled'), LynInt(unfilled),
+    LynStr('details'), details
+  ]);
+end;
+
+function roster_run_payroll_export_job(JobId: Int64; const Payload: TLynVal): TLynVal;
+var
+  monday, actor, csvText, exportDir, outFile: AnsiString;
+  totalCost, totalOt: Double;
+  rowCount: Integer;
+begin
+  monday := roster_monday_of(Payload.GetStr('week', ''));
+  actor := Payload.GetStr('actor', 'Payroll');
+
+  LynQueueUpdateProgress(JobId, 20, 'Loading shifts & rates for week of ' + monday + '...');
+  csvText := roster_build_payroll_csv(monday, totalCost, totalOt, rowCount);
+  LynQueueUpdateProgress(JobId, 80, 'Calculated payroll for ' + IntToStr(rowCount) + ' active staff members...');
+
+  exportDir := roster_export_dir;
+  LynEnsureDir(exportDir);
+  outFile := LynJoinPath(exportDir, 'payroll-' + IntToStr(JobId) + '.csv');
+  LynWriteFileText(outFile, csvText);
+
+  roster_audit(actor, 'payroll_export', 'Exported weekly payroll CSV for ' + monday + ' ($' + LynFormatFloat('#,##0.00', totalCost) + ')');
+  LynQueueUpdateProgress(JobId, 100, 'Payroll CSV ready for download.');
+
+  Result := LynObj([
+    LynStr('week'), LynStr(monday),
+    LynStr('rows'), LynInt(rowCount),
+    LynStr('overtimeHours'), LynFloat(totalOt),
+    LynStr('totalCost'), LynFloat(totalCost),
+    LynStr('downloadUrl'), LynStr('/api/payroll/' + IntToStr(JobId) + '/download')
+  ]);
+end;
+
+function roster_init_schema_and_seed: Boolean;
+var
+  demoHash, monday: AnsiString;
+  deptIds, empIds: TLynVal;
+  shiftIds: array of Int64;
+  nowUnix: Int64;
+  curYear: Integer;
+
+  procedure AddDept(const code, name, color: AnsiString; minStaff: Integer; budget: Double);
+  var
+    id: Int64;
+  begin
+    id := DbTable('departments').Insert(LynObj([
+      LynStr('code'), LynStr(code),
+      LynStr('name'), LynStr(name),
+      LynStr('color'), LynStr(color),
+      LynStr('min_daily_staff'), LynInt(minStaff),
+      LynStr('weekly_budget'), LynFloat(budget)
+    ]));
+    deptIds[code] := LynInt(id);
+  end;
+
+  procedure AddEmp(const deptCode, name, email, role, title: AnsiString; rate: Double; maxH: Integer; const skills: AnsiString);
+  var
+    id: Int64;
+  begin
+    id := DbTable('employees').Insert(LynObj([
+      LynStr('department_id'), deptIds[deptCode],
+      LynStr('name'), LynStr(name),
+      LynStr('email'), LynStr(email),
+      LynStr('password_hash'), LynStr(demoHash),
+      LynStr('role'), LynStr(role),
+      LynStr('title'), LynStr(title),
+      LynStr('hourly_rate'), LynFloat(rate),
+      LynStr('max_hours_week'), LynInt(maxH),
+      LynStr('skills'), LynStr(skills),
+      LynStr('active'), LynInt(1)
+    ]));
+    empIds[email] := LynInt(id);
+  end;
+
+  procedure AddShift(const email, deptCode: AnsiString; dOff: Integer; const st, en: AnsiString; brk: Integer; const stype, status, notes: AnsiString);
+  var
+    empVal: TLynVal;
+    id: Int64;
+    n: SizeInt;
+  begin
+    if email <> '' then empVal := empIds[email] else empVal := LynNull;
+    id := DbTable('shifts').Insert(LynObj([
+      LynStr('employee_id'), empVal,
+      LynStr('department_id'), deptIds[deptCode],
+      LynStr('work_date'), LynStr(roster_add_days(monday, dOff)),
+      LynStr('start_time'), LynStr(st),
+      LynStr('end_time'), LynStr(en),
+      LynStr('break_mins'), LynInt(brk),
+      LynStr('shift_type'), LynStr(stype),
+      LynStr('status'), LynStr(status),
+      LynStr('notes'), LynStr(notes)
+    ]));
+    n := Length(shiftIds);
+    SetLength(shiftIds, n + 1);
+    shiftIds[n] := id;
+  end;
+
+begin
+  DbExec(
+    'CREATE TABLE IF NOT EXISTS departments (' +
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
+    'code TEXT NOT NULL UNIQUE, ' +
+    'name TEXT NOT NULL, ' +
+    'color TEXT NOT NULL DEFAULT ''#3b82f6'', ' +
+    'min_daily_staff INTEGER NOT NULL DEFAULT 2, ' +
+    'weekly_budget REAL NOT NULL DEFAULT 4500.0)');
+
+  DbExec(
+    'CREATE TABLE IF NOT EXISTS employees (' +
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
+    'department_id INTEGER NOT NULL, ' +
+    'name TEXT NOT NULL, ' +
+    'email TEXT NOT NULL UNIQUE, ' +
+    'password_hash TEXT NOT NULL, ' +
+    'role TEXT NOT NULL DEFAULT ''staff'', ' +
+    'title TEXT NOT NULL, ' +
+    'hourly_rate REAL NOT NULL DEFAULT 28.0, ' +
+    'max_hours_week INTEGER NOT NULL DEFAULT 40, ' +
+    'skills TEXT NOT NULL DEFAULT '''', ' +
+    'active INTEGER NOT NULL DEFAULT 1)');
+  DbExec('CREATE INDEX IF NOT EXISTS idx_employees_dept ON employees(department_id)');
+
+  DbExec(
+    'CREATE TABLE IF NOT EXISTS shifts (' +
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
+    'employee_id INTEGER NULL, ' +
+    'department_id INTEGER NOT NULL, ' +
+    'work_date TEXT NOT NULL, ' +
+    'start_time TEXT NOT NULL, ' +
+    'end_time TEXT NOT NULL, ' +
+    'break_mins INTEGER NOT NULL DEFAULT 30, ' +
+    'shift_type TEXT NOT NULL DEFAULT ''morning'', ' +
+    'status TEXT NOT NULL DEFAULT ''draft'', ' +
+    'notes TEXT NOT NULL DEFAULT '''')');
+  DbExec('CREATE INDEX IF NOT EXISTS idx_shifts_date_dept ON shifts(work_date, department_id)');
+  DbExec('CREATE INDEX IF NOT EXISTS idx_shifts_emp_date ON shifts(employee_id, work_date)');
+
+  DbExec(
+    'CREATE TABLE IF NOT EXISTS swap_requests (' +
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
+    'shift_id INTEGER NOT NULL, ' +
+    'requester_id INTEGER NOT NULL, ' +
+    'target_employee_id INTEGER NULL, ' +
+    'reason TEXT NOT NULL DEFAULT '''', ' +
+    'status TEXT NOT NULL DEFAULT ''pending'', ' +
+    'reviewed_by TEXT NULL, ' +
+    'created_at INTEGER NOT NULL)');
+  DbExec('CREATE INDEX IF NOT EXISTS idx_swaps_status ON swap_requests(status, created_at)');
+
+  DbExec(
+    'CREATE TABLE IF NOT EXISTS time_off (' +
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
+    'employee_id INTEGER NOT NULL, ' +
+    'start_date TEXT NOT NULL, ' +
+    'end_date TEXT NOT NULL, ' +
+    'type TEXT NOT NULL DEFAULT ''pto'', ' +
+    'reason TEXT NOT NULL DEFAULT '''', ' +
+    'status TEXT NOT NULL DEFAULT ''pending'', ' +
+    'reviewed_by TEXT NULL, ' +
+    'created_at INTEGER NOT NULL)');
+  DbExec('CREATE INDEX IF NOT EXISTS idx_timeoff_emp ON time_off(employee_id, status)');
+
+  DbExec(
+    'CREATE TABLE IF NOT EXISTS holidays (' +
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
+    'country TEXT NOT NULL, ' +
+    'holiday_date TEXT NOT NULL, ' +
+    'local_name TEXT NOT NULL, ' +
+    'name TEXT NOT NULL)');
+
+  DbExec(
+    'CREATE TABLE IF NOT EXISTS audit_logs (' +
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
+    'actor_name TEXT NOT NULL, ' +
+    'action TEXT NOT NULL, ' +
+    'summary TEXT NOT NULL, ' +
+    'created_at INTEGER NOT NULL)');
+  DbExec('CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at)');
+
+  if DbTable('departments').Count > 0 then
+    Exit(False);
+
+  demoHash := LynHashPassword(LynDemoPassword('demo1234'));
+  monday := roster_monday_of('');
+  nowUnix := DateTimeToUnix(Now, False);
+  deptIds := LynObj;
+  empIds := LynObj;
+  shiftIds := nil;
+
+  // 5 Departments
+  AddDept('ER', 'Emergency Care', '#ef4444', 3, 6200.0);
+  AddDept('ICU', 'Intensive Care', '#6366f1', 2, 5400.0);
+  AddDept('DESK', 'Front Desk & Intake', '#0ea5e9', 2, 3200.0);
+  AddDept('PHARM', 'Pharmacy', '#10b981', 2, 4400.0);
+  AddDept('OPS', 'Logistics & Dispatch', '#f59e0b', 1, 2800.0);
+
+  // 12 Employees
+  AddEmp('ER', 'Elena Vance', 'elena@shiftgrid.io', 'manager', 'Operations Manager', 48.0, 40, 'ACLS,Triage,Scheduling');
+  AddEmp('ER', 'Marcus Reyes', 'marcus@shiftgrid.io', 'lead', 'Charge Nurse', 42.0, 40, 'ACLS,Trauma,PALS');
+  AddEmp('ER', 'Priya Nair', 'priya@shiftgrid.io', 'staff', 'ER RN', 36.0, 36, 'ACLS,Triage');
+  AddEmp('ER', 'Devon Brooks', 'devon@shiftgrid.io', 'staff', 'ER Paramedic', 31.0, 40, 'BLS,Trauma');
+  AddEmp('ICU', 'Hannah Lind', 'hannah@shiftgrid.io', 'lead', 'ICU Lead RN', 44.0, 40, 'CCRN,Ventilator,ACLS');
+  AddEmp('ICU', 'Kenji Sato', 'kenji@shiftgrid.io', 'staff', 'Critical Care RN', 39.0, 36, 'CCRN,ACLS');
+  AddEmp('ICU', 'Sofia Morales', 'sofia@shiftgrid.io', 'staff', 'Respiratory Therapist', 35.0, 40, 'Ventilator,BLS');
+  AddEmp('DESK', 'Liam O''Connor', 'liam@shiftgrid.io', 'staff', 'Intake Coordinator', 24.0, 40, 'Bilingual,EHR');
+  AddEmp('DESK', 'Amara Okafor', 'amara@shiftgrid.io', 'staff', 'Patient Access Lead', 27.0, 40, 'EHR,Insurance');
+  AddEmp('PHARM', 'Claire Chen', 'claire@shiftgrid.io', 'lead', 'Clinical Pharmacist', 56.0, 40, 'PharmD,Compounding');
+  AddEmp('PHARM', 'Mateo Silva', 'mateo@shiftgrid.io', 'staff', 'Pharmacy Tech', 26.0, 40, 'CPhT,Inventory');
+  AddEmp('OPS', 'Noah Keller', 'noah@shiftgrid.io', 'staff', 'Supply Dispatcher', 25.0, 40, 'ColdChain,Forklift');
+
+  // Seed current week shifts (41 assigned + 5 open shifts)
+  // ER
+  AddShift('elena@shiftgrid.io', 'ER', 0, '07:00', '15:30', 30, 'morning', 'published', 'Ops review');
+  AddShift('elena@shiftgrid.io', 'ER', 1, '07:00', '15:30', 30, 'morning', 'published', '');
+  AddShift('elena@shiftgrid.io', 'ER', 2, '08:00', '16:30', 30, 'morning', 'published', '');
+  AddShift('elena@shiftgrid.io', 'ER', 3, '07:00', '15:30', 30, 'morning', 'draft', '');
+  AddShift('marcus@shiftgrid.io', 'ER', 0, '07:00', '19:30', 30, 'morning', 'published', '12h Trauma');
+  AddShift('marcus@shiftgrid.io', 'ER', 1, '07:00', '19:30', 30, 'morning', 'published', '12h Trauma');
+  AddShift('marcus@shiftgrid.io', 'ER', 2, '07:00', '19:30', 30, 'morning', 'published', '');
+  AddShift('marcus@shiftgrid.io', 'ER', 4, '07:00', '15:30', 30, 'morning', 'draft', 'Overtime alert');
+  AddShift('priya@shiftgrid.io', 'ER', 0, '15:00', '23:30', 30, 'afternoon', 'published', '');
+  AddShift('priya@shiftgrid.io', 'ER', 1, '15:00', '23:30', 30, 'afternoon', 'published', '');
+  AddShift('priya@shiftgrid.io', 'ER', 3, '15:00', '23:30', 30, 'afternoon', 'published', ''); // idx 10
+  AddShift('priya@shiftgrid.io', 'ER', 5, '07:00', '15:30', 30, 'morning', 'draft', '');
+  AddShift('devon@shiftgrid.io', 'ER', 0, '23:00', '07:30', 30, 'night', 'published', 'Night ER');
+  AddShift('devon@shiftgrid.io', 'ER', 2, '23:00', '07:30', 30, 'night', 'published', 'Night ER');
+  AddShift('devon@shiftgrid.io', 'ER', 4, '23:00', '07:30', 30, 'night', 'draft', 'Night ER');
+  // ICU
+  AddShift('hannah@shiftgrid.io', 'ICU', 0, '07:00', '19:30', 30, 'morning', 'published', 'ICU Lead');
+  AddShift('hannah@shiftgrid.io', 'ICU', 2, '07:00', '19:30', 30, 'morning', 'published', '');
+  AddShift('hannah@shiftgrid.io', 'ICU', 4, '07:00', '19:30', 30, 'morning', 'draft', '');
+  AddShift('kenji@shiftgrid.io', 'ICU', 1, '19:00', '07:30', 30, 'night', 'published', 'ICU Night');
+  AddShift('kenji@shiftgrid.io', 'ICU', 3, '19:00', '07:30', 30, 'night', 'published', 'ICU Night');
+  AddShift('kenji@shiftgrid.io', 'ICU', 5, '19:00', '07:30', 30, 'night', 'draft', '');
+  AddShift('sofia@shiftgrid.io', 'ICU', 0, '08:00', '16:30', 30, 'morning', 'published', 'Vent rounds');
+  AddShift('sofia@shiftgrid.io', 'ICU', 2, '08:00', '16:30', 30, 'morning', 'published', '');
+  AddShift('sofia@shiftgrid.io', 'ICU', 3, '08:00', '16:30', 30, 'morning', 'draft', '');
+  // Front Desk
+  AddShift('liam@shiftgrid.io', 'DESK', 0, '07:00', '15:30', 30, 'morning', 'published', '');
+  AddShift('liam@shiftgrid.io', 'DESK', 1, '07:00', '15:30', 30, 'morning', 'published', '');
+  AddShift('liam@shiftgrid.io', 'DESK', 2, '07:00', '15:30', 30, 'morning', 'published', '');
+  AddShift('amara@shiftgrid.io', 'DESK', 1, '13:00', '21:30', 30, 'afternoon', 'published', ''); // idx 27
+  AddShift('amara@shiftgrid.io', 'DESK', 3, '07:00', '15:30', 30, 'morning', 'draft', '');
+  AddShift('amara@shiftgrid.io', 'DESK', 4, '07:00', '15:30', 30, 'morning', 'draft', '');
+  // Pharmacy
+  AddShift('claire@shiftgrid.io', 'PHARM', 0, '08:00', '16:30', 30, 'morning', 'published', '');
+  AddShift('claire@shiftgrid.io', 'PHARM', 1, '08:00', '16:30', 30, 'morning', 'published', '');
+  AddShift('claire@shiftgrid.io', 'PHARM', 2, '08:00', '16:30', 30, 'morning', 'published', '');
+  AddShift('claire@shiftgrid.io', 'PHARM', 3, '08:00', '16:30', 30, 'morning', 'draft', '');
+  AddShift('mateo@shiftgrid.io', 'PHARM', 0, '10:00', '18:30', 30, 'afternoon', 'published', '');
+  AddShift('mateo@shiftgrid.io', 'PHARM', 2, '10:00', '18:30', 30, 'afternoon', 'published', '');
+  AddShift('mateo@shiftgrid.io', 'PHARM', 4, '10:00', '18:30', 30, 'afternoon', 'draft', '');
+  // Logistics
+  AddShift('noah@shiftgrid.io', 'OPS', 0, '06:00', '14:30', 30, 'morning', 'published', 'Cold-chain delivery');
+  AddShift('noah@shiftgrid.io', 'OPS', 1, '06:00', '14:30', 30, 'morning', 'published', '');
+  AddShift('noah@shiftgrid.io', 'OPS', 3, '06:00', '14:30', 30, 'morning', 'draft', '');
+  AddShift('noah@shiftgrid.io', 'OPS', 4, '06:00', '14:30', 30, 'morning', 'draft', '');
+  // Open shifts ready for 1-click claiming OR Auto-Fill Queue Job
+  AddShift('', 'ER', 2, '15:00', '23:30', 30, 'afternoon', 'open', 'Urgent triage coverage');
+  AddShift('', 'ER', 5, '15:00', '23:30', 30, 'afternoon', 'open', 'Weekend ER');
+  AddShift('', 'ICU', 6, '07:00', '19:30', 30, 'morning', 'open', 'Sunday ICU');
+  AddShift('', 'DESK', 5, '08:00', '16:30', 30, 'morning', 'open', 'Saturday intake');
+  AddShift('', 'PHARM', 5, '09:00', '17:30', 30, 'morning', 'open', 'Weekend pharmacy');
+
+  // Approved & pending time-off requests
+  DbTable('time_off').Insert(LynObj([
+    LynStr('employee_id'), empIds['liam@shiftgrid.io'],
+    LynStr('start_date'), LynStr(roster_add_days(monday, 4)),
+    LynStr('end_date'), LynStr(roster_add_days(monday, 5)),
+    LynStr('type'), LynStr('pto'),
+    LynStr('reason'), LynStr('Family wedding out of town'),
+    LynStr('status'), LynStr('approved'),
+    LynStr('reviewed_by'), LynStr('Elena Vance'),
+    LynStr('created_at'), LynInt(nowUnix - 86400 * 3)
+  ]));
+  DbTable('time_off').Insert(LynObj([
+    LynStr('employee_id'), empIds['sofia@shiftgrid.io'],
+    LynStr('start_date'), LynStr(roster_add_days(monday, 5)),
+    LynStr('end_date'), LynStr(roster_add_days(monday, 6)),
+    LynStr('type'), LynStr('pto'),
+    LynStr('reason'), LynStr('Personal weekend travel'),
+    LynStr('status'), LynStr('pending'),
+    LynStr('reviewed_by'), LynNull,
+    LynStr('created_at'), LynInt(nowUnix - 7200)
+  ]));
+  DbTable('time_off').Insert(LynObj([
+    LynStr('employee_id'), empIds['mateo@shiftgrid.io'],
+    LynStr('start_date'), LynStr(roster_add_days(monday, 8)),
+    LynStr('end_date'), LynStr(roster_add_days(monday, 9)),
+    LynStr('type'), LynStr('sick'),
+    LynStr('reason'), LynStr('Dental surgery follow-up'),
+    LynStr('status'), LynStr('pending'),
+    LynStr('reviewed_by'), LynNull,
+    LynStr('created_at'), LynInt(nowUnix - 3600)
+  ]));
+
+  // Pending shift swap requests
+  DbTable('swap_requests').Insert(LynObj([
+    LynStr('shift_id'), LynInt(shiftIds[10]),
+    LynStr('requester_id'), empIds['priya@shiftgrid.io'],
+    LynStr('target_employee_id'), empIds['devon@shiftgrid.io'],
+    LynStr('reason'), LynStr('Childcare conflict Thursday evening'),
+    LynStr('status'), LynStr('pending'),
+    LynStr('reviewed_by'), LynNull,
+    LynStr('created_at'), LynInt(nowUnix - 5400)
+  ]));
+  DbTable('swap_requests').Insert(LynObj([
+    LynStr('shift_id'), LynInt(shiftIds[27]),
+    LynStr('requester_id'), empIds['amara@shiftgrid.io'],
+    LynStr('target_employee_id'), empIds['liam@shiftgrid.io'],
+    LynStr('reason'), LynStr('Evening certification class'),
+    LynStr('status'), LynStr('pending'),
+    LynStr('reviewed_by'), LynNull,
+    LynStr('created_at'), LynInt(nowUnix - 1800)
+  ]));
+
+  // Seed holidays reference table for current year
+  curYear := YearOf(Date);
+  DbTable('holidays').Insert(LynObj([
+    LynStr('country'), LynStr('US'),
+    LynStr('holiday_date'), LynStr(roster_add_days(monday, 2)),
+    LynStr('local_name'), LynStr('Facility Safety Day (1.5×)'),
+    LynStr('name'), LynStr('Facility Safety Day')
+  ]));
+  DbTable('holidays').Insert(LynObj([
+    LynStr('country'), LynStr('US'),
+    LynStr('holiday_date'), LynStr(IntToStr(curYear) + '-12-25'),
+    LynStr('local_name'), LynStr('Christmas Day'),
+    LynStr('name'), LynStr('Christmas Day')
+  ]));
+
+  roster_audit('Elena Vance', 'seed', 'Initialized ShiftGrid workspace with 5 departments, 12 staff, and weekly schedule.');
+  Result := True;
+end;

@@ -1,0 +1,490 @@
+// @Unit('coop_employees')
+uses coop_store, coop_auth;
+
+// @Rpc
+// @Auth
+function employeesSaveLoanConfig(const Input: TLynVal): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := CoopSaveLoanConfig(M.GetInt('id'), Input);
+end;
+
+// @Rpc
+// @Auth
+function employeesSaveProduct(const Input: TLynVal): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := CoopSaveStoreProduct(M.GetInt('id'), Input);
+end;
+
+// @Rpc
+// @Auth
+function employeesSaveRoles(const Input: TLynVal): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := CoopUpdateMemberRoles(M.GetInt('id'), Input.GetInt('memberId', 0), Input);
+end;
+
+// @Rpc
+// @Auth
+function employeesRefresh: TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynNull);
+  Result := CoopGetEmployeesPortalData(M.GetInt('id'));
+end;
+
+// @Component
+function EmployeesPortal(props: TLynVal): TLynNode;
+var
+  initial, canStaff, canAssignRoles, blankCfg, blankProd, allMembersList, firstMemId: TLynVal;
+  data, tab, busy, feedback, feedbackTone, cfg, prod, role: TLynVal;
+begin
+  initial := props['initial'];
+  canStaff := LynBool(initial['actor'].GetBool('isEmployee') or initial['actor'].GetBool('isDirector'));
+  canAssignRoles := LynBool(initial['actor'].GetBool('isDirector') or (initial['actor'].GetStr('staffRole') = 'manager'));
+  allMembersList := initial['allMembers'];
+  firstMemId := get(allMembersList.At[0], 'id', LynInt(1));
+
+  blankCfg := LynObj([
+    LynStr('id'), LynInt(0),
+    LynStr('code'), LynStr('NEW'),
+    LynStr('name'), LynStr(''),
+    LynStr('description'), LynStr(''),
+    LynStr('interestRateAnnual'), LynFloat(10),
+    LynStr('interestMethod'), LynStr('diminishing'),
+    LynStr('minAmount'), LynFloat(3000),
+    LynStr('maxAmount'), LynFloat(50000),
+    LynStr('minTermMonths'), LynInt(3),
+    LynStr('maxTermMonths'), LynInt(12),
+    LynStr('processingFeePct'), LynFloat(1),
+    LynStr('requiredCoMakers'), LynInt(1),
+    LynStr('minShareCapitalRatio'), LynFloat(0.2),
+    LynStr('boardApprovalAbove'), LynFloat(30000),
+    LynStr('isAppliance'), LynBool(False),
+    LynStr('active'), LynBool(True)
+  ]);
+  blankProd := LynObj([
+    LynStr('id'), LynInt(0),
+    LynStr('sku'), LynStr(''),
+    LynStr('name'), LynStr(''),
+    LynStr('category'), LynStr('Groceries'),
+    LynStr('retailPrice'), LynFloat(1000),
+    LynStr('memberPrice'), LynFloat(900),
+    LynStr('stock'), LynInt(20),
+    LynStr('applianceEligible'), LynBool(False),
+    LynStr('warrantyMonths'), LynInt(0),
+    LynStr('description'), LynStr('')
+  ]);
+
+  data := state(initial);
+  tab := state('loan-config');
+  busy := state(False);
+  feedback := state('');
+  feedbackTone := state('info');
+  cfg := state(LynObj([
+    LynStr('id'), LynInt(0),
+    LynStr('code'), LynStr('EDU'),
+    LynStr('name'), LynStr(''),
+    LynStr('description'), LynStr(''),
+    LynStr('interestRateAnnual'), LynFloat(8),
+    LynStr('interestMethod'), LynStr('diminishing'),
+    LynStr('minAmount'), LynFloat(3000),
+    LynStr('maxAmount'), LynFloat(60000),
+    LynStr('minTermMonths'), LynInt(3),
+    LynStr('maxTermMonths'), LynInt(18),
+    LynStr('processingFeePct'), LynFloat(1),
+    LynStr('requiredCoMakers'), LynInt(1),
+    LynStr('minShareCapitalRatio'), LynFloat(0.2),
+    LynStr('boardApprovalAbove'), LynFloat(40000),
+    LynStr('isAppliance'), LynBool(False),
+    LynStr('active'), LynBool(True)
+  ]));
+  prod := state(blankProd);
+  role := state(LynObj([
+    LynStr('memberId'), firstMemId,
+    LynStr('isEmployee'), LynBool(True),
+    LynStr('staffRole'), LynStr('teller'),
+    LynStr('monthlySalary'), LynFloat(28000),
+    LynStr('isDirector'), LynBool(False),
+    LynStr('boardRole'), LynStr('none')
+  ]));
+
+  Result := (
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      {LynIf(feedback <> '', (<div class={'alert alert-' + str(feedbackTone)}>{feedback}</div>), (null))}
+
+      <div class="tabs">
+        <button type="button" class={if tab = 'loan-config' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin tab := 'loan-config'; end}>Configurable Loan Products ({count(data['loanConfigs'])})</button>
+        <button type="button" class={if tab = 'staff' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin tab := 'staff'; end}>Employees & Roles ({count(data['employees'])})</button>
+        <button type="button" class={if tab = 'inventory' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin tab := 'inventory'; end}>Store Inventory ({count(data['storeProducts'])})</button>
+        <button type="button" class={if tab = 'audit' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin tab := 'audit'; end}>Audit Trail</button>
+      </div>
+
+      {LynIf(tab = 'loan-config', (
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Active Loan Configurations</h2>
+                <div class="card-sub">Click any product to customize rates, terms, co-makers & thresholds</div>
+              </div>
+              <button type="button" class="btn btn-sm" onClick={procedure begin cfg := blankCfg; end}>+ New Loan Type</button>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              {map(data['loanConfigs'], c =>
+                <div key={c['id']} class="card" style="background:var(--surface-alt); padding:12px;">
+                  <div class="card-header" style="margin-bottom:6px;">
+                    <div>
+                      <strong>{c['code']} · {c['name']}</strong>
+                      <div class="card-sub">{c['interestRateAnnual']}% {c['interestMethod']} · {c['requiredCoMakers']} co-maker(s) · Board ≥ ₱{formatMoney(c['boardApprovalAbove'])}</div>
+                    </div>
+                    <button type="button" class="btn btn-sm" onClick={procedure begin cfg := c; end}>Edit</button>
+                  </div>
+                  <div class="row-actions">
+                    <span class={if truthy(c['active']) then 'badge badge-success' else 'badge badge-danger'}>{if truthy(c['active']) then 'Active' else 'Disabled'}</span>
+                    <span class="badge">₱{formatMoney(c['minAmount'])}–₱{formatMoney(c['maxAmount'])}</span>
+                    <span class="badge">{c['minTermMonths']}–{c['maxTermMonths']} mos</span>
+                    {LynIf(truthy(c['isAppliance']), (<span class="badge badge-info">Appliance</span>), (null))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">{if num(cfg['id']) > 0 then 'Edit Loan Configuration' else 'Create Configurable Loan Product'}</h2>
+            </div>
+            {LynIf(not truthy(canStaff), (
+              <div class="alert alert-warning">Sign in as Staff or Board Director to edit loan product rules.</div>
+            ), (
+              <form class="form-grid" onSubmit={procedure(e) begin
+                e.preventDefault();
+                busy := true;
+                let res := employeesSaveLoanConfig(cfg);
+                busy := false;
+                if not truthy(res['ok']) then begin
+                  feedbackTone := 'danger';
+                  feedback := coalesce(res['error'], 'Could not save loan config.');
+                end else begin
+                  feedbackTone := 'success';
+                  feedback := 'Configurable loan product saved!';
+                  cfg := blankCfg;
+                  data := employeesRefresh();
+                end;
+              end}>
+                <div class="field">
+                  <label for="lc-code">Code</label>
+                  <input id="lc-code" value={cfg['code']} onInput={procedure(e) begin cfg := merge(cfg, { code: e.target.value }); end} required />
+                </div>
+                <div class="field">
+                  <label for="lc-name">Product Name</label>
+                  <input id="lc-name" value={cfg['name']} onInput={procedure(e) begin cfg := merge(cfg, { name: e.target.value }); end} required placeholder="Educational Assistance Loan" />
+                </div>
+                <div class="field full">
+                  <label for="lc-desc">Description</label>
+                  <input id="lc-desc" value={cfg['description']} onInput={procedure(e) begin cfg := merge(cfg, { description: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label for="lc-rate">Annual Interest Rate (%)</label>
+                  <input id="lc-rate" type="number" step="0.25" value={cfg['interestRateAnnual']} onInput={procedure(e) begin cfg := merge(cfg, { interestRateAnnual: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label for="lc-method">Interest Method</label>
+                  <select id="lc-method" value={cfg['interestMethod']} onChange={procedure(e) begin cfg := merge(cfg, { interestMethod: e.target.value }); end}>
+                    <option value="diminishing">Diminishing Balance</option>
+                    <option value="flat">Flat Rate</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="lc-min">Min Amount (₱)</label>
+                  <input id="lc-min" type="number" value={cfg['minAmount']} onInput={procedure(e) begin cfg := merge(cfg, { minAmount: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label for="lc-max">Max Amount (₱)</label>
+                  <input id="lc-max" type="number" value={cfg['maxAmount']} onInput={procedure(e) begin cfg := merge(cfg, { maxAmount: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label for="lc-mint">Min Term (mos)</label>
+                  <input id="lc-mint" type="number" value={cfg['minTermMonths']} onInput={procedure(e) begin cfg := merge(cfg, { minTermMonths: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label for="lc-maxt">Max Term (mos)</label>
+                  <input id="lc-maxt" type="number" value={cfg['maxTermMonths']} onInput={procedure(e) begin cfg := merge(cfg, { maxTermMonths: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label for="lc-fee">Processing Fee (%)</label>
+                  <input id="lc-fee" type="number" step="0.1" value={cfg['processingFeePct']} onInput={procedure(e) begin cfg := merge(cfg, { processingFeePct: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label for="lc-cm">Required Co-Makers</label>
+                  <input id="lc-cm" type="number" min="0" max="4" value={cfg['requiredCoMakers']} onInput={procedure(e) begin cfg := merge(cfg, { requiredCoMakers: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label for="lc-cbu">Min Share Capital Ratio (0–1)</label>
+                  <input id="lc-cbu" type="number" step="0.05" min="0" max="1" value={cfg['minShareCapitalRatio']} onInput={procedure(e) begin cfg := merge(cfg, { minShareCapitalRatio: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label for="lc-brd">Board Approval Above (₱)</label>
+                  <input id="lc-brd" type="number" step="1000" value={cfg['boardApprovalAbove']} onInput={procedure(e) begin cfg := merge(cfg, { boardApprovalAbove: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label><input type="checkbox" checked={truthy(cfg['isAppliance'])} onChange={procedure(e) begin cfg := merge(cfg, { isAppliance: e.target.checked }); end} /> Appliance Loan Product</label>
+                </div>
+                <div class="field">
+                  <label><input type="checkbox" checked={truthy(cfg['active'])} onChange={procedure(e) begin cfg := merge(cfg, { active: e.target.checked }); end} /> Product Active</label>
+                </div>
+                <div class="field full">
+                  <button class="btn btn-primary" type="submit" disabled={busy}>Save Loan Configuration</button>
+                </div>
+              </form>
+            ))}
+          </div>
+        </div>
+      ), (LynIf(tab = 'staff', (
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Cooperative Employees</h2>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Employee</th>
+                    <th>Staff Role</th>
+                    <th>Department</th>
+                    <th class="num">Monthly Pay</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {map(data['employees'], emp =>
+                    <tr key={emp['id']}>
+                      <td><strong>{emp['name']}</strong><div class="card-sub mono">{emp['memberCode']}</div></td>
+                      <td><span class="badge badge-primary">{emp['staffRole']}</span></td>
+                      <td>{emp['department']}</td>
+                      <td class="num">₱{formatMoney(emp['monthlySalary'])}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Assign Employee & Board Roles</h2>
+                <div class="card-sub">Board Directors or Manager can promote/assign staff and board seats</div>
+              </div>
+            </div>
+            {LynIf(not truthy(canAssignRoles), (
+              <div class="alert alert-warning">Only Board Directors or Coop Manager can modify staff/board appointments.</div>
+            ), (
+              <form class="form-grid" onSubmit={procedure(e) begin
+                e.preventDefault();
+                busy := true;
+                let res := employeesSaveRoles(role);
+                busy := false;
+                if not truthy(res['ok']) then begin
+                  feedbackTone := 'danger';
+                  feedback := coalesce(res['error'], 'Could not update roles.');
+                end else begin
+                  feedbackTone := 'success';
+                  feedback := 'Member employee / board roles updated!';
+                  data := employeesRefresh();
+                end;
+              end}>
+                <div class="field full">
+                  <label for="rl-mem">Select Active Member</label>
+                  <select id="rl-mem" value={str(role['memberId'])} onChange={procedure(e) begin role := merge(role, { memberId: StrToIntDef(e.target.value, 1) }); end}>
+                    {map(allMembersList, mem =>
+                      <option key={mem['id']} value={str(mem['id'])} selected={str(mem['id']) = str(role['memberId'])}>{mem['name']} ({mem['memberCode']})</option>
+                    )}
+                  </select>
+                </div>
+                <div class="field">
+                  <label><input type="checkbox" checked={truthy(role['isEmployee'])} onChange={procedure(e) begin role := merge(role, { isEmployee: e.target.checked }); end} /> Cooperative Employee</label>
+                </div>
+                <div class="field">
+                  <label for="rl-st">Staff Role</label>
+                  <select id="rl-st" value={role['staffRole']} onChange={procedure(e) begin role := merge(role, { staffRole: e.target.value }); end}>
+                    <option value="teller">Teller / Cashier</option>
+                    <option value="loan_officer">Loan Officer</option>
+                    <option value="store_clerk">Store Clerk</option>
+                    <option value="accountant">Accountant / Bookkeeper</option>
+                    <option value="manager">General Manager</option>
+                  </select>
+                </div>
+                <div class="field full">
+                  <label for="rl-sal">Monthly Salary (₱)</label>
+                  <input id="rl-sal" type="number" step="500" value={role['monthlySalary']} onInput={procedure(e) begin role := merge(role, { monthlySalary: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label><input type="checkbox" checked={truthy(role['isDirector'])} onChange={procedure(e) begin role := merge(role, { isDirector: e.target.checked }); end} /> Board of Directors Seat</label>
+                </div>
+                <div class="field">
+                  <label for="rl-bd">Board Seat</label>
+                  <select id="rl-bd" value={role['boardRole']} onChange={procedure(e) begin role := merge(role, { boardRole: e.target.value }); end}>
+                    <option value="none">None</option>
+                    <option value="director">Director</option>
+                    <option value="secretary">Board Secretary</option>
+                    <option value="treasurer">Board Treasurer</option>
+                    <option value="vice_chair">Vice Chairperson</option>
+                    <option value="chair">Chairperson</option>
+                  </select>
+                </div>
+                <div class="field full">
+                  <button class="btn btn-primary" type="submit" disabled={busy}>Save Role Assignment</button>
+                </div>
+              </form>
+            ))}
+          </div>
+        </div>
+      ), (LynIf(tab = 'inventory', (
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Store Catalog & Stock</h2>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>SKU</th>
+                    <th>Product</th>
+                    <th class="num">Member ₱</th>
+                    <th class="num">Stock</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {map(data['storeProducts'], p =>
+                    <tr key={p['id']}>
+                      <td class="mono">{p['sku']}</td>
+                      <td>{p['name']}</td>
+                      <td class="num">₱{formatMoney(p['memberPrice'])}</td>
+                      <td class="num">{p['stock']}</td>
+                      <td><button type="button" class="btn btn-sm" onClick={procedure begin prod := p; end}>Edit</button></td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">{if num(prod['id']) > 0 then 'Update Store Item' else 'Add Store Product'}</h2>
+            </div>
+            {LynIf(not truthy(canStaff), (
+              <div class="alert alert-warning">Staff authorization required to manage store inventory.</div>
+            ), (
+              <form class="form-grid" onSubmit={procedure(e) begin
+                e.preventDefault();
+                busy := true;
+                let res := employeesSaveProduct(prod);
+                busy := false;
+                if not truthy(res['ok']) then begin
+                  feedbackTone := 'danger';
+                  feedback := coalesce(res['error'], 'Could not save product.');
+                end else begin
+                  feedbackTone := 'success';
+                  feedback := 'Store product saved!';
+                  prod := blankProd;
+                  data := employeesRefresh();
+                end;
+              end}>
+                <div class="field">
+                  <label for="pr-sku">SKU</label>
+                  <input id="pr-sku" value={prod['sku']} onInput={procedure(e) begin prod := merge(prod, { sku: e.target.value }); end} required placeholder="GRO-SUG-02" />
+                </div>
+                <div class="field">
+                  <label for="pr-cat">Category</label>
+                  <select id="pr-cat" value={prod['category']} onChange={procedure(e) begin prod := merge(prod, { category: e.target.value }); end}>
+                    <option value="Groceries">Groceries</option>
+                    <option value="Appliances">Appliances</option>
+                    <option value="Tech & Work">Tech & Work</option>
+                    <option value="Home & Living">Home & Living</option>
+                  </select>
+                </div>
+                <div class="field full">
+                  <label for="pr-name">Product Name</label>
+                  <input id="pr-name" value={prod['name']} onInput={procedure(e) begin prod := merge(prod, { name: e.target.value }); end} required />
+                </div>
+                <div class="field">
+                  <label for="pr-ret">Retail Price (₱)</label>
+                  <input id="pr-ret" type="number" value={prod['retailPrice']} onInput={procedure(e) begin prod := merge(prod, { retailPrice: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label for="pr-mem">Member Price (₱)</label>
+                  <input id="pr-mem" type="number" value={prod['memberPrice']} onInput={procedure(e) begin prod := merge(prod, { memberPrice: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label for="pr-stk">Stock Qty</label>
+                  <input id="pr-stk" type="number" value={prod['stock']} onInput={procedure(e) begin prod := merge(prod, { stock: e.target.value }); end} />
+                </div>
+                <div class="field">
+                  <label for="pr-war">Warranty (mos)</label>
+                  <input id="pr-war" type="number" value={prod['warrantyMonths']} onInput={procedure(e) begin prod := merge(prod, { warrantyMonths: e.target.value }); end} />
+                </div>
+                <div class="field full">
+                  <label><input type="checkbox" checked={truthy(prod['applianceEligible'])} onChange={procedure(e) begin prod := merge(prod, { applianceEligible: e.target.checked }); end} /> Eligible for Appliance Loan Financing</label>
+                </div>
+                <div class="field full">
+                  <label for="pr-desc">Description</label>
+                  <input id="pr-desc" value={prod['description']} onInput={procedure(e) begin prod := merge(prod, { description: e.target.value }); end} />
+                </div>
+                <div class="field full">
+                  <button class="btn btn-primary" type="submit" disabled={busy}>Save Store Product</button>
+                </div>
+              </form>
+            ))}
+          </div>
+        </div>
+      ), (
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Cooperative System Audit Trail</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Actor</th>
+                  <th>Action</th>
+                  <th>Target</th>
+                  <th>Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {map(data['auditLogs'], a =>
+                  <tr key={a['id']}>
+                    <td class="mono">{Copy(str(a['createdAt']), 1, 10) + ' ' + Copy(str(a['createdAt']), 12, 5)}</td>
+                    <td><strong>{a['actorName']}</strong></td>
+                    <td><span class="badge">{a['action']}</span></td>
+                    <td class="mono">{a['target']}</td>
+                    <td>{a['detail']}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ))))))}
+    </div>
+  );
+end;

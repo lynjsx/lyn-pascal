@@ -1,0 +1,37 @@
+uses board_main, board_team;
+
+// @Page('/')
+function Index(props: TLynVal): TLynNode;
+var
+  tasks: TLynVal;
+begin
+  tasks := LynArr([
+    LynObj([
+      LynStr('id'), LynInt(1), LynStr('title'), LynStr('Sign-up form'), LynStr('points'), LynInt(3),
+      LynStr('owner'), LynInt(1), LynStr('done'), LynBool(False),
+      LynStr('notes'), LynStr('Email and password; send the welcome mail.'),
+      LynStr('steps'), LynArr([LynStr('Markup'), LynStr('Validation'), LynStr('Welcome mail')])
+    ]),
+    LynObj([
+      LynStr('id'), LynInt(2), LynStr('title'), LynStr('Invoice export'), LynStr('points'), LynInt(8),
+      LynStr('owner'), LynInt(2), LynStr('done'), LynBool(False),
+      LynStr('notes'), LynStr('CSV first; PDF can wait.'),
+      LynStr('steps'), LynArr([LynStr('Query'), LynStr('CSV writer'), LynStr('Download button'), LynStr('Tests')])
+    ]),
+    LynObj([
+      LynStr('id'), LynInt(3), LynStr('title'), LynStr('Fix the date picker'), LynStr('points'), LynInt(1),
+      LynStr('owner'), LynInt(3), LynStr('done'), LynBool(True),
+      LynStr('notes'), LynStr('It opened on the wrong month in January.'),
+      LynStr('steps'), LynArr
+    ]),
+    LynObj([
+      LynStr('id'), LynInt(4), LynStr('title'), LynStr('Dark mode'), LynStr('points'), LynInt(5),
+      LynStr('owner'), LynInt(4), LynStr('done'), LynBool(False),
+      LynStr('notes'), LynStr('Follow the system setting.'),
+      LynStr('steps'), LynArr([LynStr('Colors'), LynStr('Toggle')])
+    ])
+  ]);
+  Result := (
+    <Board initial={tasks} team={loadTeamMap()} initials={loadInitialsMap()} />
+  );
+end;

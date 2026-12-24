@@ -1,0 +1,17 @@
+// @Page('/')
+function Index(props: TLynVal): TLynNode;
+var
+  query: TLynVal;
+begin
+  LynPageTitle('Tea shop');
+  query := state('');
+
+  Result := (
+    <section>
+      <h1>Welcome</h1>
+      <p>Tea, and things to make it in.</p>
+      <input value={query} onInput={procedure(e) begin query := e.target.value; end} placeholder="Search products" />
+      <button onClick={procedure begin navigate('/products?q=' + urlencode(query)); end}>Search</button>
+    </section>
+  );
+end;

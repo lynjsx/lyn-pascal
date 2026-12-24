@@ -1,0 +1,320 @@
+// @Unit('coop_board')
+uses coop_store, coop_auth;
+
+function BoardWithFreshData(const M, Res: TLynVal): TLynVal;
+begin
+  if Res.GetBool('ok') then
+    Result := LynObj([LynStr('ok'), LynBool(True), LynStr('data'), CoopGetBoardData(M.GetInt('id'))])
+  else
+    Result := Res;
+end;
+
+// @Rpc
+// @Auth
+function submitResolution(const Title, Category, Summary: AnsiString): TLynVal;
+var
+  M, InObj: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  InObj := LynObj([LynStr('title'), LynStr(Title), LynStr('category'), LynStr(Category), LynStr('summary'), LynStr(Summary)]);
+  Result := BoardWithFreshData(M, CoopCreateBoardResolution(M.GetInt('id'), InObj));
+end;
+
+// @Rpc
+// @Auth
+function submitResolutionVote(ResolutionId: Int64; const Vote, Remark: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := BoardWithFreshData(M, CoopVoteBoardResolution(M.GetInt('id'), ResolutionId, Vote, Remark));
+end;
+
+// @Rpc
+// @Auth
+function submitBoardLoanVote(LoanId: Int64; const Vote, Note: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := BoardWithFreshData(M, CoopReviewLoanBoard(M.GetInt('id'), LoanId, Vote, Note));
+end;
+
+// @Component
+function BoardPortal(props: TLynVal): TLynNode;
+var
+  initial, isDirector: TLynVal;
+  data, resTitle, resCategory, resSummary, voteRemark, busy, feedback, feedbackTone: TLynVal;
+begin
+  initial := props['initial'];
+  isDirector := LynBool(initial['actor'].GetBool('isDirector'));
+
+  data := state(initial);
+  resTitle := state('');
+  resCategory := state('Loan Policy');
+  resSummary := state('');
+  voteRemark := state('');
+  busy := state(False);
+  feedback := state('');
+  feedbackTone := state('info');
+
+  Result := (
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      {LynIf(not truthy(isDirector), (
+        <div class="alert alert-warning">
+          Only elected Board of Directors members (Elena, David, Ramon) can file resolutions or cast votes.
+        </div>
+      ), (null))}
+
+      {LynIf(feedback <> '', (<div class={'alert alert-' + str(feedbackTone)}>{feedback}</div>), (null))}
+
+      <div class="grid grid-4">
+        <div class="stat-card">
+          <span class="stat-label">Directors Seated</span>
+          <span class="stat-value">{count(data['directors'])}</span>
+          <span class="stat-note">Quorum: {Round(Max(2.0, Ceil(count(data['directors']) / 2.0)))} votes</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Total Coop Assets</span>
+          <span class="stat-value">₱{formatMoney(data['balanceSheet']['totalAssets'])}</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Loans Receivable</span>
+          <span class="stat-value">₱{formatMoney(data['balanceSheet']['loansReceivable'])}</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Net Surplus</span>
+          <span class="stat-value">₱{formatMoney(data['balanceSheet']['netSurplus'])}</span>
+        </div>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Board of Directors Roster</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Director</th>
+                  <th>Seat</th>
+                  <th class="num">Share Capital</th>
+                </tr>
+              </thead>
+              <tbody>
+                {map(data['directors'], d =>
+                  <tr key={d['id']}>
+                    <td><strong>{d['name']}</strong><div class="card-sub">{d['department']}</div></td>
+                    <td><span class="badge badge-primary">{d['boardRole']}</span></td>
+                    <td class="num">₱{formatMoney(d['shareCapital'])}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">File New Board Resolution</h2>
+          </div>
+          {LynIf(not truthy(isDirector), (
+            <div class="empty-state">Switch to a Director account to propose a resolution.</div>
+          ), (
+            <form class="form-grid" onSubmit={procedure(e) begin
+              e.preventDefault();
+              busy := true;
+              let res := submitResolution(str(resTitle), str(resCategory), str(resSummary));
+              busy := false;
+              if truthy(res['ok']) then begin
+                resTitle := '';
+                resSummary := '';
+                feedbackTone := 'success';
+                feedback := 'Board resolution filed and open for Director votes!';
+                data := res['data'];
+              end else begin
+                feedbackTone := 'danger';
+                feedback := coalesce(res['error'], 'Could not file resolution.');
+              end;
+            end}>
+              <div class="field full">
+                <label for="br-title">Resolution Title</label>
+                <input id="br-title" value={resTitle} onInput={procedure(e) begin resTitle := e.target.value; end} required placeholder="e.g., Lower Appliance Loan Rate to 8%" />
+              </div>
+              <div class="field full">
+                <label for="br-cat">Category</label>
+                <select id="br-cat" value={resCategory} onChange={procedure(e) begin resCategory := e.target.value; end}>
+                  <option value="Loan Policy">Loan Policy</option>
+                  <option value="Dividends & Savings">Dividends & Savings</option>
+                  <option value="Treasury & Petty Cash">Treasury & Petty Cash</option>
+                  <option value="Member Engagement">Member Engagement</option>
+                </select>
+              </div>
+              <div class="field full">
+                <label for="br-sum">Summary / Motion</label>
+                <textarea id="br-sum" rows="3" value={resSummary} onInput={procedure(e) begin resSummary := e.target.value; end} required placeholder="Detail the policy change or budget authorization...">{resSummary}</textarea>
+              </div>
+              <div class="field full">
+                <button class="btn btn-primary" type="submit" disabled={busy}>Submit Resolution for Vote</button>
+              </div>
+            </form>
+          ))}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">High-Value Loans Requiring Board Vote</h2>
+            <div class="card-sub">Loans exceeding each product’s board approval threshold</div>
+          </div>
+        </div>
+        {LynIf(count(data['boardLoans']) = 0, (
+          <div class="empty-state">No board-level loans recorded.</div>
+        ), (
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Loan #</th>
+                  <th>Borrower</th>
+                  <th>Product</th>
+                  <th class="num">Amount</th>
+                  <th>Status</th>
+                  <th>Votes</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {map(data['boardLoans'], l =>
+                  <tr key={l['id']}>
+                    <td class="mono">{l['loanNumber']}</td>
+                    <td>{l['memberName']}</td>
+                    <td>{l['configName']}</td>
+                    <td class="num">₱{formatMoney(l['principal'])}</td>
+                    <td><span class={if (l['status'] = 'approved') or (l['status'] = 'active') then 'badge badge-success' else (if l['status'] = 'rejected' then 'badge badge-danger' else 'badge badge-warning')}>{l['status']}</span></td>
+                    <td>{coalesce(join(map(l['boardVotes'], v => str(v['memberName']) + ' (' + str(v['vote']) + ')'), ', '), 'None')}</td>
+                    <td>
+                      {LynIf(truthy(isDirector) and (l['status'] = 'pending_board'), (
+                        <div class="row-actions">
+                          <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={procedure begin
+                            busy := true;
+                            let res := submitBoardLoanVote(l['id'], 'approve', str(voteRemark));
+                            busy := false;
+                            if truthy(res['ok']) then begin
+                              voteRemark := '';
+                              feedbackTone := 'success';
+                              feedback := 'Board loan vote recorded.';
+                              data := res['data'];
+                            end else begin
+                              feedbackTone := 'danger';
+                              feedback := coalesce(res['error'], 'Vote failed.');
+                            end;
+                          end}>Approve</button>
+                          <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={procedure begin
+                            busy := true;
+                            let res := submitBoardLoanVote(l['id'], 'reject', str(voteRemark));
+                            busy := false;
+                            if truthy(res['ok']) then begin
+                              voteRemark := '';
+                              feedbackTone := 'success';
+                              feedback := 'Board loan vote recorded.';
+                              data := res['data'];
+                            end else begin
+                              feedbackTone := 'danger';
+                              feedback := coalesce(res['error'], 'Vote failed.');
+                            end;
+                          end}>Reject</button>
+                        </div>
+                      ), (null))}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Board Resolutions & Voting Ledger</h2>
+            <div class="card-sub">Majority quorum automatically passes or rejects open motions</div>
+          </div>
+        </div>
+        <div class="field" style="max-width:420px; margin-bottom:14px;">
+          <label for="bd-remark">Vote Remark (Optional)</label>
+          <input id="bd-remark" value={voteRemark} onInput={procedure(e) begin voteRemark := e.target.value; end} placeholder="Optional comment recorded with your vote" />
+        </div>
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          {map(data['resolutions'], r =>
+            <div key={r['id']} class="card" style="background:var(--surface-alt);">
+              <div class="card-header">
+                <div>
+                  <span class="mono">{r['code']}</span> · <strong>{r['title']}</strong>
+                  <div class="card-sub">{r['category']} · Proposed by {r['proposedBy']}</div>
+                </div>
+                <span class={if r['status'] = 'passed' then 'badge badge-success' else (if r['status'] = 'rejected' then 'badge badge-danger' else 'badge badge-warning')}>{r['status']}</span>
+              </div>
+              <p style="margin:0 0 10px; font-size:0.9rem;">{r['summary']}</p>
+              <div class="card-sub" style="margin-bottom:10px;">
+                Votes: {join(map(r['votes'], v => str(v['memberName']) + ' [' + str(v['vote']) + ']'), ' · ')}
+              </div>
+              {LynIf(truthy(isDirector) and (r['status'] = 'open'), (
+                <div class="row-actions">
+                  <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={procedure begin
+                    busy := true;
+                    let res := submitResolutionVote(r['id'], 'approve', str(voteRemark));
+                    busy := false;
+                    if truthy(res['ok']) then begin
+                      voteRemark := '';
+                      feedbackTone := 'success';
+                      feedback := 'Director vote recorded on resolution.';
+                      data := res['data'];
+                    end else begin
+                      feedbackTone := 'danger';
+                      feedback := coalesce(res['error'], 'Vote failed.');
+                    end;
+                  end}>Vote Approve</button>
+                  <button type="button" class="btn btn-sm" disabled={busy} onClick={procedure begin
+                    busy := true;
+                    let res := submitResolutionVote(r['id'], 'abstain', str(voteRemark));
+                    busy := false;
+                    if truthy(res['ok']) then begin
+                      voteRemark := '';
+                      feedbackTone := 'success';
+                      feedback := 'Director vote recorded on resolution.';
+                      data := res['data'];
+                    end else begin
+                      feedbackTone := 'danger';
+                      feedback := coalesce(res['error'], 'Vote failed.');
+                    end;
+                  end}>Abstain</button>
+                  <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={procedure begin
+                    busy := true;
+                    let res := submitResolutionVote(r['id'], 'reject', str(voteRemark));
+                    busy := false;
+                    if truthy(res['ok']) then begin
+                      voteRemark := '';
+                      feedbackTone := 'success';
+                      feedback := 'Director vote recorded on resolution.';
+                      data := res['data'];
+                    end else begin
+                      feedbackTone := 'danger';
+                      feedback := coalesce(res['error'], 'Vote failed.');
+                    end;
+                  end}>Vote Reject</button>
+                </div>
+              ), (null))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+end;

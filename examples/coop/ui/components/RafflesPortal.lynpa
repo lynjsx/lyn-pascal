@@ -1,0 +1,318 @@
+// @Unit('coop_raffles')
+uses coop_store, coop_auth;
+
+// @Rpc
+// @Auth
+function submitNewRaffleCampaign(const Title, Description, DrawDate, PrizesText: AnsiString): TLynVal;
+var
+  M, InObj: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  InObj := LynObj([
+    LynStr('title'), LynStr(Title),
+    LynStr('description'), LynStr(Description),
+    LynStr('drawDate'), LynStr(DrawDate),
+    LynStr('prizesText'), LynStr(PrizesText)
+  ]);
+  Result := CoopCreateRaffleCampaign(M.GetInt('id'), InObj);
+end;
+
+// @Rpc
+// @Auth
+function submitRaffleTickets(CampaignId, TargetMemberId: Int64; Qty: Integer; const Reason: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := CoopIssueRaffleTickets(M.GetInt('id'), CampaignId, TargetMemberId, Qty, Reason);
+end;
+
+// @Rpc
+// @Auth
+function submitRaffleBulkTickets(CampaignId: Int64; AmountPerTicket: Double): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := CoopBulkIssueSavingsTickets(M.GetInt('id'), CampaignId, AmountPerTicket);
+end;
+
+// @Rpc
+// @Auth
+function submitRaffleDraw(CampaignId: Int64; PrizeIndex: Integer): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := CoopDrawRafflePrize(M.GetInt('id'), CampaignId, PrizeIndex);
+end;
+
+// @Rpc
+// @Auth
+function fetchRafflesRefresh: TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynNull);
+  Result := CoopGetRafflesData(M.GetInt('id'));
+end;
+
+// @Component
+function RafflesPortal(props: TLynVal): TLynNode;
+var
+  initial, actorId, canManage, bulkThreshold, firstCampId, firstMemId: TLynVal;
+  data, selectedCampaignId, targetMemberId, ticketCount, ticketReason: TLynVal;
+  newTitle, newDate, newDesc, newPrizes, drawingLabel, busy, feedback, feedbackTone: TLynVal;
+begin
+  initial := props['initial'];
+  actorId := initial['actor']['id'];
+  canManage := LynBool(initial['actor'].GetBool('isEmployee') or initial['actor'].GetBool('isDirector'));
+  bulkThreshold := LynInt(10000);
+  firstCampId := get(initial['raffles'].At[0], 'id', LynInt(1));
+  firstMemId := get(initial['activeMembers'].At[0], 'id', LynInt(1));
+
+  data := state(initial);
+  selectedCampaignId := state(firstCampId);
+  targetMemberId := state(firstMemId);
+  ticketCount := state('2');
+  ticketReason := state('Store Promo Bonus');
+  newTitle := state('');
+  newDate := state('2026-12-30');
+  newDesc := state('');
+  newPrizes := state('Grand Prize: Smart Inverter TV' + #10 + '2nd Prize: ₱10,000 Savings Credit' + #10 + '3rd Prize: Rice Cooker & Grocery Pack');
+  drawingLabel := state('');
+  busy := state(False);
+  feedback := state('');
+  feedbackTone := state('info');
+
+  Result := (
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      {LynIf(drawingLabel <> '', (<div class="alert alert-info"><strong>{drawingLabel}</strong></div>), (null))}
+      {LynIf(feedback <> '', (<div class={'alert alert-' + str(feedbackTone)}>{feedback}</div>), (null))}
+
+      <div class="tabs">
+        {map(data['raffles'], r =>
+          <button
+            key={r['id']}
+            type="button"
+            class={if get(coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]), 'id', 0) = r['id'] then 'tab-btn active' else 'tab-btn'}
+            onClick={procedure begin selectedCampaignId := r['id']; end}
+          >
+            {r['title']} ({r['status']})
+          </button>
+        )}
+      </div>
+
+      {LynIf(count(data['raffles']) > 0, (
+        <div style="display:flex; flex-direction:column; gap:20px;">
+          <div class="grid grid-3">
+            <div class="stat-card">
+              <span class="stat-label">Draw Date</span>
+              <span class="stat-value" style="font-size:1.25rem;">{get(coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]), 'drawDate', '')}</span>
+              <span class="stat-note">{get(coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]), 'description', '')}</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Total Drum Entries</span>
+              <span class="stat-value">{count(get(coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]), 'tickets'))}</span>
+              <span class="stat-note">Unique verified raffle stubs</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Your Active Stubs</span>
+              <span class="stat-value">{count(filter(get(coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]), 'tickets'), t => t['memberId'] = actorId))}</span>
+              <span class="stat-note">{coalesce(join(map(filter(get(coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]), 'tickets'), t => t['memberId'] = actorId), t => t['ticketNo']), ', '), 'No stubs yet')}</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Prize Tiers & Live Raffle Draw</h2>
+                <div class="card-sub">Cryptographically random selection using server-side CSPRNG (/dev/urandom)</div>
+              </div>
+              <span class={if get(coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]), 'status', '') = 'completed' then 'badge badge-success' else 'badge badge-info'}>
+                {get(coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]), 'status', '')}
+              </span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tier</th>
+                    <th>Prize</th>
+                    <th>Winning Ticket</th>
+                    <th>Winner</th>
+                    <th>Draw</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {map(get(coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]), 'prizes'), (p, idx) =>
+                    <tr key={idx}>
+                      <td><strong>{p['tier']}</strong></td>
+                      <td>{p['prizeName']}</td>
+                      <td class="mono">{coalesce(p['winnerTicketNo'], '—')}</td>
+                      <td>{LynIf(str(coalesce(p['winnerName'], '')) = '', (<span class="muted">Awaiting draw</span>), (<strong>{p['winnerName']}</strong>))}</td>
+                      <td>
+                        {LynIf(truthy(canManage) and (str(coalesce(p['winnerTicketNo'], '')) = ''), (
+                          <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={procedure begin
+                            let camp := coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]);
+                            busy := true;
+                            drawingLabel := 'Spinning the raffle drum for ' + str(p['tier']) + '...';
+                            let res := submitRaffleDraw(camp['id'], idx);
+                            busy := false;
+                            drawingLabel := '';
+                            if not truthy(res['ok']) then begin
+                              feedbackTone := 'danger';
+                              feedback := coalesce(res['error'], 'Draw failed.');
+                            end else begin
+                              feedbackTone := 'success';
+                              feedback := 'Winner Drawn! Ticket ' + str(get(res['winner'], 'winnerTicketNo', '')) + ' — ' + str(get(res['winner'], 'winnerName', '')) + ' won ' + str(get(res['winner'], 'prizeName', '')) + '!';
+                              data := fetchRafflesRefresh();
+                            end;
+                          end}>Draw Winner</button>
+                        ), (LynIf(str(coalesce(p['winnerTicketNo'], '')) = '', (null), (<span class="badge badge-success">Awarded</span>))))}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {LynIf(truthy(canManage) and (get(coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]), 'status', '') = 'open'), (
+            <div class="grid grid-2">
+              <div class="card">
+                <div class="card-header">
+                  <h2 class="card-title">Issue Raffle Tickets</h2>
+                  <button type="button" class="btn btn-sm" disabled={busy} onClick={procedure begin
+                    let camp := coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]);
+                    busy := true;
+                    let res := submitRaffleBulkTickets(camp['id'], num(bulkThreshold));
+                    busy := false;
+                    if not truthy(res['ok']) then begin
+                      feedbackTone := 'danger';
+                      feedback := coalesce(res['error'], 'Bulk issue failed.');
+                    end else begin
+                      feedbackTone := 'success';
+                      feedback := 'Bulk-issued ' + str(coalesce(res['totalIssued'], 0)) + ' tickets based on member savings!';
+                      data := fetchRafflesRefresh();
+                    end;
+                  end}>Bulk Issue (1 per ₱{formatMoney(bulkThreshold)})</button>
+                </div>
+                <form class="form-grid" onSubmit={procedure(e) begin
+                  e.preventDefault();
+                  let camp := coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]);
+                  busy := true;
+                  let res := submitRaffleTickets(camp['id'], StrToIntDef(str(targetMemberId), 1), StrToIntDef(str(ticketCount), 1), str(ticketReason));
+                  busy := false;
+                  if not truthy(res['ok']) then begin
+                    feedbackTone := 'danger';
+                    feedback := coalesce(res['error'], 'Could not issue tickets.');
+                  end else begin
+                    feedbackTone := 'success';
+                    feedback := 'Issued ' + str(coalesce(res['issued'], 0)) + ' ticket(s)!';
+                    data := fetchRafflesRefresh();
+                  end;
+                end}>
+                  <div class="field">
+                    <label for="rf-mem">Member</label>
+                    <select id="rf-mem" value={str(targetMemberId)} onChange={procedure(e) begin targetMemberId := StrToIntDef(e.target.value, 1); end}>
+                      {map(data['activeMembers'], am =>
+                        <option key={am['id']} value={str(am['id'])} selected={str(am['id']) = str(targetMemberId)}>{am['name']} ({am['memberCode']})</option>
+                      )}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="rf-qty">Ticket Count</label>
+                    <input id="rf-qty" type="number" min="1" max="25" value={ticketCount} onInput={procedure(e) begin ticketCount := e.target.value; end} />
+                  </div>
+                  <div class="field full">
+                    <label for="rf-rsn">Reason</label>
+                    <input id="rf-rsn" value={ticketReason} onInput={procedure(e) begin ticketReason := e.target.value; end} />
+                  </div>
+                  <div class="field full">
+                    <button class="btn btn-primary" type="submit" disabled={busy}>Issue Tickets</button>
+                  </div>
+                </form>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <h2 class="card-title">Create New Raffle Campaign</h2>
+                </div>
+                <form class="form-grid" onSubmit={procedure(e) begin
+                  e.preventDefault();
+                  busy := true;
+                  let res := submitNewRaffleCampaign(str(newTitle), str(newDesc), str(newDate), str(newPrizes));
+                  busy := false;
+                  if not truthy(res['ok']) then begin
+                    feedbackTone := 'danger';
+                    feedback := coalesce(res['error'], 'Could not create campaign.');
+                  end else begin
+                    newTitle := '';
+                    newDesc := '';
+                    feedbackTone := 'success';
+                    feedback := 'New raffle campaign created!';
+                    data := fetchRafflesRefresh();
+                  end;
+                end}>
+                  <div class="field">
+                    <label for="nc-title">Campaign Title</label>
+                    <input id="nc-title" value={newTitle} onInput={procedure(e) begin newTitle := e.target.value; end} required placeholder="Q1 Coop Bonanza" />
+                  </div>
+                  <div class="field">
+                    <label for="nc-date">Draw Date</label>
+                    <input id="nc-date" type="date" value={newDate} onInput={procedure(e) begin newDate := e.target.value; end} required />
+                  </div>
+                  <div class="field full">
+                    <label for="nc-desc">Eligibility Rule</label>
+                    <input id="nc-desc" value={newDesc} onInput={procedure(e) begin newDesc := e.target.value; end} placeholder="1 ticket per ₱5,000 savings deposit" />
+                  </div>
+                  <div class="field full">
+                    <label for="nc-pr">Prizes (One per line)</label>
+                    <textarea id="nc-pr" rows="3" value={newPrizes} onInput={procedure(e) begin newPrizes := e.target.value; end}>{newPrizes}</textarea>
+                  </div>
+                  <div class="field full">
+                    <button class="btn btn-primary" type="submit" disabled={busy}>Launch Campaign</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          ), (null))}
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Issued Ticket Drum ({count(get(coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]), 'tickets'))})</h2>
+            </div>
+            <div class="table-wrap" style="max-height:260px; overflow-y:auto;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Ticket #</th>
+                    <th>Member</th>
+                    <th>Qualification</th>
+                    <th>Issued</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {map(get(coalesce(find(data['raffles'], x => x['id'] = selectedCampaignId), data['raffles'].At[0]), 'tickets'), t =>
+                    <tr key={t['id']}>
+                      <td class="mono"><strong>{t['ticketNo']}</strong></td>
+                      <td>{t['memberName']}</td>
+                      <td>{t['reason']}</td>
+                      <td class="mono">{Copy(str(t['issuedAt']), 1, 10)}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ), (null))}
+    </div>
+  );
+end;

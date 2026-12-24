@@ -1,0 +1,98 @@
+uses forum_format, forum_users_notify, forum_ui;
+
+// @Page('/leaderboard')
+function Leaderboard(props: TLynVal): TLynNode;
+var
+  period: AnsiString;
+  rows, podium, periods, r: TLynVal;
+  i: SizeInt;
+  medals: array[0..2] of AnsiString;
+begin
+  period := props.GetStr('period', 'week');
+  if (period <> 'week') and (period <> 'month') and (period <> 'all') then period := 'week';
+  rows := LeaderboardData(period, 50);
+  LynPageTitle('Leaderboard · Agora');
+
+  medals[0] := '🥇';
+  medals[1] := '🥈';
+  medals[2] := '🥉';
+
+  podium := LynArr;
+  for i := 0 to 2 do
+    if i < rows.Len then
+    begin
+      r := rows.At[i].Clone;
+      r['medal'] := LynStr(medals[i]);
+      r['stepClass'] := LynStr('podium-step step-' + IntToStr(i + 1));
+      r['href'] := LynStr('/u/' + LowerCase(r.GetStr('username')));
+      r['gainedFmt'] := LynStr(ShortNum(r.GetInt('gained')));
+      podium.Push(r);
+    end;
+
+  for i := 0 to rows.Len - 1 do
+  begin
+    r := rows.At[i].Clone;
+    r['rank'] := LynInt(i + 1);
+    r['href'] := LynStr('/u/' + LowerCase(r.GetStr('username')));
+    r['gainedFmt'] := LynStr(ShortNum(r.GetInt('gained')));
+    rows.At[i] := r;
+  end;
+
+  periods := LynArr([
+    LynObj([LynStr('key'), LynStr('week'), LynStr('label'), LynStr('This week')]),
+    LynObj([LynStr('key'), LynStr('month'), LynStr('label'), LynStr('This month')]),
+    LynObj([LynStr('key'), LynStr('all'), LynStr('label'), LynStr('All time')])
+  ]);
+
+  Result := (
+    <div class="content-narrow">
+      <div class="page-head">
+        <h1>Leaderboard</h1>
+        <nav class="tabs small" aria-label="Period">
+          {map(periods, p =>
+            <a class={if period = p.GetStr('key') then 'tab on' else 'tab'} href={'/leaderboard?period=' + p.GetStr('key')}>{p['label']}</a>
+          )}
+        </nav>
+      </div>
+      <div class="podium">
+        {map(podium, p =>
+          <a class={p['stepClass']} href={p['href']}>
+            <span class="podium-medal">{p['medal']}</span>
+            <Avatar name={p['name']} hue={p['hue']} size="lg" />
+            <strong>{p['name']}</strong>
+            <span class="gain">+{p['gainedFmt']}</span>
+          </a>
+        )}
+      </div>
+      <table class="table board">
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th>Member</th>
+            <th>Trust</th>
+            <th class="num">{if period = 'all' then 'Reputation' else 'Gained'}</th>
+            <th class="num">Posts</th>
+            <th class="num">Solutions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {map(rows, row =>
+            <tr>
+              <td class="num">{row['rank']}</td>
+              <td>
+                <a class="user-link" href={row['href']}>
+                  <Avatar name={row['name']} hue={row['hue']} size="sm" /> {row['name']}
+                </a>{' '}
+                <RoleBadge role={row['role']} />
+              </td>
+              <td><TrustBadge trust={row['trust']} /></td>
+              <td class="num pos">+{row['gainedFmt']}</td>
+              <td class="num">{row['postCount']}</td>
+              <td class="num">{row['solutionCount']}</td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+end;

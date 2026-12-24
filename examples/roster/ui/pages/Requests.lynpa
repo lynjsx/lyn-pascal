@@ -1,0 +1,320 @@
+uses roster_scheduler, roster_actions;
+
+// @Page('/requests')
+function Requests(props: TLynVal): TLynNode;
+var
+  user, isManager, initData, data, toast, activeTab: TLynVal;
+  swapShiftId, swapTargetId, swapReason, swapErr: TLynVal;
+  offStart, offEnd, offType, offReason, offErr: TLynVal;
+  roleStr, tabParam, titlePfx: AnsiString;
+  initShiftId, pendCnt: Int64;
+begin
+  user := current_persona;
+  if user.IsNull then
+    LynPageRedirect('/login');
+
+  roleStr := LowerCase(user.GetStr('role', ''));
+  isManager := LynBool((roleStr = 'manager') or (roleStr = 'lead') or (roleStr = 'admin'));
+
+  tabParam := LowerCase(Trim(props.GetStr('tab', 'pending')));
+  if (tabParam <> 'pending') and (tabParam <> 'all') and (tabParam <> 'swaps') and (tabParam <> 'timeoff') then
+    tabParam := 'pending';
+
+  initData := list_requests;
+  pendCnt := initData.GetInt('pendingCount', 0);
+  if pendCnt > 0 then titlePfx := '(' + IntToStr(pendCnt) + ') ' else titlePfx := '';
+  LynPageTitle(titlePfx + 'Swaps & Time Off — ShiftGrid');
+
+  if initData['myShifts'].Len > 0 then initShiftId := initData['myShifts'].At[0].GetInt('id', 0)
+  else initShiftId := 0;
+
+  data := state(initData);
+  toast := context('toast', LynStr(''));
+  activeTab := state(tabParam);
+
+  swapShiftId := state(initShiftId);
+  swapTargetId := state(0);
+  swapReason := state('');
+  swapErr := state('');
+
+  offStart := state(roster_format_iso_date(IncDay(Date, 3)));
+  offEnd := state(roster_format_iso_date(IncDay(Date, 4)));
+  offType := state('pto');
+  offReason := state('');
+  offErr := state('');
+
+  Result := (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Shift Swaps & Time Off</h1>
+          <p class="muted">
+            {data['pendingCount']} pending item(s) · Real-time approval queue with conflict checks
+          </p>
+        </div>
+        <div class="seg">
+          <button
+            type="button"
+            class={classes(['seg-btn', if activeTab = 'pending' then 'active' else ''])}
+            onClick={procedure begin activeTab := 'pending'; end}
+          >
+            Pending ({data['pendingCount']})
+          </button>
+          <button
+            type="button"
+            class={classes(['seg-btn', if activeTab = 'swaps' then 'active' else ''])}
+            onClick={procedure begin activeTab := 'swaps'; end}
+          >
+            Swaps
+          </button>
+          <button
+            type="button"
+            class={classes(['seg-btn', if activeTab = 'timeoff' then 'active' else ''])}
+            onClick={procedure begin activeTab := 'timeoff'; end}
+          >
+            Time Off
+          </button>
+          <button
+            type="button"
+            class={classes(['seg-btn', if activeTab = 'all' then 'active' else ''])}
+            onClick={procedure begin activeTab := 'all'; end}
+          >
+            All
+          </button>
+        </div>
+      </header>
+
+      <div class="two-col">
+        <section class="panel">
+          <h2>
+            Shift Swap Requests ({count(filter(data['swaps'], s => (activeTab = 'all') or (activeTab = 'swaps') or ((activeTab = 'pending') and (s['status'] = 'pending'))))})
+          </h2>
+          {(count(filter(data['swaps'], s => (activeTab = 'all') or (activeTab = 'swaps') or ((activeTab = 'pending') and (s['status'] = 'pending')))) = 0) ? (
+            <p class="muted">No swap requests match this filter.</p>
+          ) : (
+            <div class="req-list">
+              {map(filter(data['swaps'], s => (activeTab = 'all') or (activeTab = 'swaps') or ((activeTab = 'pending') and (s['status'] = 'pending'))), s =>
+                <div key={s['id']} class="req-card">
+                  <div class="row-between">
+                    <div>
+                      <span class="dot" style={'background:' + str(s['dept_color'])}></span>
+                      <strong>{s['requester_name']}</strong> → <strong>{s['target_name']}</strong>
+                    </div>
+                    <span class={classes(['pill', 'pill-' + str(s['status'])])}>{s['status_upper']}</span>
+                  </div>
+                  <div class="small muted">
+                    {s['dept_code']} · {s['shift_date']} ({s['shift_time']})
+                  </div>
+                  <p class="req-reason">{s['reason']}</p>
+                  {((s['status'] = 'pending') and isManager) ? (
+                    <div class="row-gap">
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        onClick={procedure begin
+                          try begin
+                            review_swap(s['id'], 'approved');
+                            data := list_requests();
+                            toast := 'Swap request approved.';
+                          end catch (err) begin
+                            toast := coalesce(err.message, str(err));
+                          end;
+                        end}
+                      >
+                        Approve & Reassign
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-danger"
+                        onClick={procedure begin
+                          try begin
+                            review_swap(s['id'], 'rejected');
+                            data := list_requests();
+                            toast := 'Swap request rejected.';
+                          end catch (err) begin
+                            toast := coalesce(err.message, str(err));
+                          end;
+                        end}
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  ) : (
+                    (s['reviewed_by'] <> null) ? (
+                      <div class="small muted">Reviewed by {s['reviewed_by']}</div>
+                    ) : (null)
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        <section class="panel">
+          <h2>
+            Time-Off Requests ({count(filter(data['timeOff'], o => (activeTab = 'all') or (activeTab = 'timeoff') or ((activeTab = 'pending') and (o['status'] = 'pending'))))})
+          </h2>
+          {(count(filter(data['timeOff'], o => (activeTab = 'all') or (activeTab = 'timeoff') or ((activeTab = 'pending') and (o['status'] = 'pending')))) = 0) ? (
+            <p class="muted">No time-off requests match this filter.</p>
+          ) : (
+            <div class="req-list">
+              {map(filter(data['timeOff'], o => (activeTab = 'all') or (activeTab = 'timeoff') or ((activeTab = 'pending') and (o['status'] = 'pending'))), o =>
+                <div key={o['id']} class="req-card">
+                  <div class="row-between">
+                    <strong>{o['employee_name']} · {o['type_upper']}</strong>
+                    <span class={classes(['pill', 'pill-' + str(o['status'])])}>{o['status_upper']}</span>
+                  </div>
+                  <div class="small muted">{o['start_date']} → {o['end_date']}</div>
+                  <p class="req-reason">{o['reason']}</p>
+                  {((o['status'] = 'pending') and isManager) ? (
+                    <div class="row-gap">
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        onClick={procedure begin
+                          try begin
+                            review_time_off(o['id'], 'approved');
+                            data := list_requests();
+                            toast := 'Time-off request approved.';
+                          end catch (err) begin
+                            toast := coalesce(err.message, str(err));
+                          end;
+                        end}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-danger"
+                        onClick={procedure begin
+                          try begin
+                            review_time_off(o['id'], 'rejected');
+                            data := list_requests();
+                            toast := 'Time-off request rejected.';
+                          end catch (err) begin
+                            toast := coalesce(err.message, str(err));
+                          end;
+                        end}
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  ) : (
+                    (o['reviewed_by'] <> null) ? (
+                      <div class="small muted">Reviewed by {o['reviewed_by']}</div>
+                    ) : (null)
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+
+      <div class="two-col">
+        <section class="panel">
+          <h2>Request a Shift Swap</h2>
+          {(count(data['myShifts']) = 0) ? (
+            <p class="muted">You have no upcoming assigned shifts to swap.</p>
+          ) : (
+            <form
+              class="stack"
+              onSubmit={procedure(e) begin
+                e.preventDefault();
+                swapErr := '';
+                try begin
+                  create_swap_request(strtoint(swapShiftId), strtoint(swapTargetId), swapReason);
+                  swapReason := '';
+                  data := list_requests();
+                  toast := 'Shift swap request submitted.';
+                end catch (err) begin
+                  swapErr := coalesce(err.message, str(err));
+                end;
+              end}
+            >
+              <label class="field">
+                <span>Your Upcoming Shift</span>
+                <select value={swapShiftId} onChange={procedure(e) begin swapShiftId := strtoint(e.target.value); end}>
+                  {map(data['myShifts'], sh =>
+                    <option key={sh['id']} value={sh['id']}>{sh['label']}</option>
+                  )}
+                </select>
+              </label>
+              <label class="field">
+                <span>Proposed Replacement</span>
+                <select value={swapTargetId} onChange={procedure(e) begin swapTargetId := strtoint(e.target.value); end}>
+                  <option value="0">— Open Swap (Release to Pool) —</option>
+                  {map(data['employees'], e =>
+                    <option key={e['id']} value={e['id']}>{e['name']} ({e['title']})</option>
+                  )}
+                </select>
+              </label>
+              <label class="field">
+                <span>Reason</span>
+                <input
+                  type="text"
+                  value={swapReason}
+                  onInput={procedure(e) begin swapReason := e.target.value; end}
+                  placeholder="e.g. Medical appointment"
+                  required
+                />
+              </label>
+              {(str(swapErr) <> '') ? (<div class="alert alert-danger">{swapErr}</div>) : (null)}
+              <button type="submit" class="btn btn-primary">Submit Swap Request</button>
+            </form>
+          )}
+        </section>
+
+        <section class="panel">
+          <h2>Request Time Off</h2>
+          <form
+            class="stack"
+            onSubmit={procedure(e) begin
+              e.preventDefault();
+              offErr := '';
+              try begin
+                create_time_off(offStart, offEnd, offType, offReason);
+                offReason := '';
+                data := list_requests();
+                toast := 'Time-off request submitted.';
+              end catch (err) begin
+                offErr := coalesce(err.message, str(err));
+              end;
+            end}
+          >
+            <div class="form-grid">
+              <label class="field">
+                <span>Start Date</span>
+                <input type="date" value={offStart} onInput={procedure(e) begin offStart := e.target.value; end} required />
+              </label>
+              <label class="field">
+                <span>End Date</span>
+                <input type="date" value={offEnd} onInput={procedure(e) begin offEnd := e.target.value; end} required />
+              </label>
+            </div>
+            <label class="field">
+              <span>Leave Type</span>
+              <select value={offType} onChange={procedure(e) begin offType := e.target.value; end}>
+                <option value="pto">Paid Time Off (PTO)</option>
+                <option value="sick">Sick Leave</option>
+                <option value="unpaid">Unpaid Leave</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Reason</span>
+              <input
+                type="text"
+                value={offReason}
+                onInput={procedure(e) begin offReason := e.target.value; end}
+                placeholder="e.g. Family trip"
+                required
+              />
+            </label>
+            {(str(offErr) <> '') ? (<div class="alert alert-danger">{offErr}</div>) : (null)}
+            <button type="submit" class="btn btn-primary">Submit Time-Off Request</button>
+          </form>
+        </section>
+      </div>
+    </div>
+  );
+end;

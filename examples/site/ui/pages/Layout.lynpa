@@ -1,0 +1,24 @@
+// @Layout
+function Layout(props: TLynVal): TLynNode;
+var
+  dark, cart: TLynVal;
+begin
+  LynPageTitle('Tea shop');
+  LynPageHead('<link rel="stylesheet" href="/site.css">');
+  dark := state(False);
+  cart := context('cart', LynObj);
+
+  Result := (
+    <div class={if dark then 'site dark' else 'site'}>
+      <nav>
+        <a href="/">Home</a>
+        <a href="/products">Products</a>
+        <a href="/about">About</a>
+        <span class="spacer"></span>
+        <span class="cart">Cart: {sum(values(cart))}</span>
+        <button onClick={procedure begin dark := not dark; end}>{if dark then 'Light' else 'Dark'}</button>
+      </nav>
+      <main html={props['children']}></main>
+    </div>
+  );
+end;

@@ -1,0 +1,40 @@
+uses forum_data, forum_auth, forum_ui;
+
+// @Page('/bookmarks')
+function Bookmarks(props: TLynVal): TLynNode;
+var
+  user, list: TLynVal;
+begin
+  user := PageUser;
+  list := UserBookmarks(user.GetInt('id'));
+  LynPageTitle('Bookmarks · Agora');
+  Result := (
+    <div class="content-narrow">
+      <div class="page-head">
+        <h1>Bookmarks</h1>
+        <span class="muted">{list.Len} saved posts</span>
+      </div>
+      {if list.Len = 0 then
+        <EmptyState title="No bookmarks yet" text="Use the ☆ under any post to save it here." />
+      else
+        <ol class="post-list">
+          {map(list, b =>
+            <li class="post-list-item">
+              <Avatar name={b['author']['name']} hue={b['author']['hue']} size="sm" />
+              <div>
+                <a class="post-list-title" href={'/p/' + str(b['postId'])}>
+                  {b['title']}{if b.GetInt('number') > 1 then ' · #' + str(b['number']) else ''}
+                </a>
+                <p class="muted">{b['excerpt']}</p>
+                <div class="thread-meta">
+                  <span>{b['author']['name']}</span>
+                  <When ts={b['postedAt']} prefix="posted " />
+                  <When ts={b['createdAt']} prefix="saved " />
+                </div>
+              </div>
+            </li>
+          )}
+        </ol>}
+    </div>
+  );
+end;

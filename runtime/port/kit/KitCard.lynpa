@@ -1,0 +1,17 @@
+// @Unit('kit_card')
+
+// A box with a heading.
+// <KitCard title="Orders" note="Today"><p>12</p></KitCard>
+// @Component
+function KitCard(props: TLynVal): TLynNode;
+begin
+  Result := (
+    <section class="kit-card" style="border:1px solid #e2e8f0;border-radius:12px;padding:1rem 1.25rem;margin:0 0 1rem">
+      <header>
+        <h3 style="margin:0">{props.GetStr('title')}</h3>
+        <small>{props.GetStr('note')}</small>
+      </header>
+      {props['children']}
+    </section>
+  );
+end;

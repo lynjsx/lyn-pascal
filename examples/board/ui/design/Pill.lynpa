@@ -1,0 +1,12 @@
+// @Unit('board_pill')
+
+// @Component
+function Pill(props: TLynVal): TLynNode;
+var
+  tone: AnsiString;
+begin
+  tone := props.GetStr('tone', 'plain');
+  Result := (
+    <span class={'pill ' + tone}>{props['text']}</span>
+  );
+end;

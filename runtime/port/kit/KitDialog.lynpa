@@ -1,0 +1,26 @@
+// @Unit('kit_dialog')
+
+// A button that opens a dialog over the page.
+// <KitDialog label="Terms" title="Our terms"><p>...</p></KitDialog>
+// @Component
+function KitDialog(props: TLynVal): TLynNode;
+var
+  shown, level, label_, title: TLynVal;
+begin
+  shown := state(False);
+  level := state(0);
+  label_ := props.GetStr('label', 'Open');
+  title := props.GetStr('title');
+  Result := (
+    <span class="kit-dialog">
+      <button type="button" aria-haspopup="dialog" onClick={procedure begin level := z_index_next('modal'); shown := True; end}>{label_}</button>
+      <span hidden={not shown} role="dialog" aria-modal="true" aria-label={title} style={'position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:' + str(level)}>
+        <span style="display:block;max-width:32rem;margin:15vh auto;padding:1.25rem;border-radius:12px;background:#fff;color:#0f172a">
+          <strong>{title}</strong>
+          {props['children']}
+          <button type="button" onClick={procedure begin shown := False; end}>Close</button>
+        </span>
+      </span>
+    </span>
+  );
+end;

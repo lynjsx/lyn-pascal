@@ -1,0 +1,36 @@
+uses forum_auth, forum_header;
+
+// @NotFound
+function NotFound(props: TLynVal): TLynNode;
+var
+  viewer: TLynVal;
+begin
+  LynPageHead('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
+  LynPageHead('<link rel="stylesheet" href="/style.css">');
+  LynPageHead('<link rel="alternate" type="application/rss+xml" title="Agora: latest threads" href="/feed.xml">');
+  LynPageHead('<meta name="color-scheme" content="light dark">');
+  LynPageTitle('Not found · Agora');
+  BootForumContext;
+  viewer := ViewerSummary;
+
+  Result := (
+    <>
+      <a class="skip-link" href="#main">Skip to content</a>
+      <SiteHeader viewer={viewer} />
+      <main id="main" class="page">
+        <div class="content-narrow center not-found">
+          <div class="big-404">404</div>
+          <h1>This page wandered off</h1>
+          <p class="muted">The thread may have been deleted or moved, or the link has a typo.</p>
+          <p><a class="btn btn-primary" href="/">Back to the forum</a> <a class="btn" href="/search">Search</a></p>
+        </div>
+      </main>
+      <footer class="site-footer">
+        <span>Agora · a forum built with <a href="https://github.com/lynjsx/lyn-pascal">Lyn Pascal</a></span>
+        <span>
+          <a href="/feed.xml">RSS</a> · <a href="/api/v1/threads">JSON API</a> · <a href="/t/1">How this forum works</a>
+        </span>
+      </footer>
+    </>
+  );
+end;

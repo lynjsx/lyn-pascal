@@ -1,0 +1,117 @@
+uses forum_format, forum_users_notify, forum_data, forum_auth, forum_ui, forum_comp_thread;
+
+// @Page('/u/:username')
+function Profile(props: TLynVal): TLynNode;
+var
+  viewer, row, u, badges, series, tabs, grid, topTags, threadsFeed, postsList, repEvs: TLynVal;
+  username, tab, base: AnsiString;
+  isMe, isSuspendedNow: Boolean;
+begin
+  viewer := CurrentUser;
+  username := props.GetStr('username', '');
+  row := UserByName(username);
+  if row.IsNull then LynPageNotFound;
+  u := PublicUser(row);
+  isMe := (not viewer.IsNull) and (viewer.GetInt('id') = u.GetInt('id'));
+  isSuspendedNow := u.GetInt('suspendedUntil', 0) > UnixNow;
+
+  tab := props.GetStr('tab', 'activity');
+  if (tab <> 'activity') and (tab <> 'threads') and (tab <> 'top') and (tab <> 'badges') and (tab <> 'reputation') then
+    tab := 'activity';
+
+  badges := UserBadges(u.GetInt('id'));
+  series := ReputationSeries(u.GetInt('id'), 60);
+  grid := PostingGrid(u.GetInt('id'));
+  topTags := UserTopTags(u.GetInt('id'));
+
+  LynPageTitle(u.GetStr('name') + ' (@' + u.GetStr('username') + ') · Agora');
+  base := '/u/' + LowerCase(u.GetStr('username'));
+
+  tabs := LynArr([
+    LynObj([LynStr('key'), LynStr('activity'), LynStr('label'), LynStr('Activity')]),
+    LynObj([LynStr('key'), LynStr('threads'), LynStr('label'), LynStr('Threads')]),
+    LynObj([LynStr('key'), LynStr('top'), LynStr('label'), LynStr('Top posts')]),
+    LynObj([LynStr('key'), LynStr('badges'), LynStr('label'), LynStr('Badges (' + IntToStr(badges.Len) + ')')]),
+    LynObj([LynStr('key'), LynStr('reputation'), LynStr('label'), LynStr('Reputation')])
+  ]);
+
+  if tab = 'threads' then
+    threadsFeed := ThreadFeed(viewer, LynObj([LynStr('authorId'), LynInt(u.GetInt('id')), LynStr('sort'), LynStr('new'), LynStr('pinFirst'), LynBool(False), LynStr('perPage'), LynInt(30)]))
+  else
+    threadsFeed := LynObj([LynStr('threads'), LynArr]);
+
+  if (tab = 'activity') or (tab = 'top') then
+    postsList := UserPosts(u.GetInt('id'), viewer, StrUtils.IfThen(tab = 'top', 'top', 'new'), 25)
+  else
+    postsList := LynArr;
+
+  if tab = 'reputation' then repEvs := ReputationHistory(u.GetInt('id'), 40)
+  else repEvs := LynArr;
+
+  Result := (
+    <div class="content-wide profile">
+      <header class="profile-head" style={'--h: ' + IntToStr(u.GetInt('hue'))}>
+        <Avatar name={u['name']} hue={u['hue']} size="xl" />
+        <div class="profile-id">
+          <h1>{u['name']} <RoleBadge role={u['role']} /></h1>
+          <div class="muted">
+            @{u['username']}{(u.GetStr('location') <> '') ? (' · ' + u.GetStr('location')) : ''} · joined <When ts={u['createdAt']} /> · seen <When ts={u['lastSeenAt']} />
+          </div>
+          {(u.GetStr('bio') <> '') ? (<p class="profile-bio">{u['bio']}</p>) : null}
+          <div class="profile-tags">
+            <TrustBadge trust={u['trust']} />
+            {if isSuspendedNow then <span class="suspended-tag">suspended</span> else null}
+          </div>
+        </div>
+        <div class="profile-actions">
+          {if isMe then <a class="btn" href="/settings">Edit profile</a> else null}
+          {if (not isMe) and (not viewer.IsNull) then <a class="btn btn-primary" href={'/messages/new?to=' + u.GetStr('username')}>✉ Message</a> else null}
+          {if IsStaff(viewer) and (not isMe) then <a class="btn" href={'/mod?tab=users&q=' + u.GetStr('username')}>Moderate</a> else null}
+        </div>
+      </header>
+
+      <div class="stat-row">
+        <Stat label="reputation" value={ShortNum(u.GetInt('reputation'))} />
+        <Stat label="posts" value={ShortNum(u.GetInt('postCount'))} />
+        <Stat label="threads" value={ShortNum(u.GetInt('threadCount'))} />
+        <Stat label="solutions" value={ShortNum(u.GetInt('solutionCount'))} />
+        <Stat label="badges" value={IntToStr(badges.Len)} />
+      </div>
+
+      <div class="profile-grid">
+        <div>
+          <nav class="tabs" aria-label="Profile sections">
+            {map(tabs, t =>
+              <a class={if tab = t.GetStr('key') then 'tab on' else 'tab'} href={base + '?tab=' + t.GetStr('key')}>{t['label']}</a>
+            )}
+          </nav>
+          {if tab = 'threads' then <ThreadList threads={threadsFeed['threads']} empty="No threads yet." />
+           else if tab = 'badges' then <BadgeList badges={badges} />
+           else if tab = 'reputation' then <RepHistory events={repEvs} />
+           else <ProfilePostList posts={postsList} />}
+        </div>
+        <aside class="sidebar">
+          <section class="side-card">
+            <h2>Reputation, last 60 days</h2>
+            <Sparkline values={series} width={320} height={90} label="reputation" />
+          </section>
+          <section class="side-card">
+            <h2>When they post <span class="muted">(UTC)</span></h2>
+            <ActivityGrid grid={grid} />
+          </section>
+          <section class="side-card">
+            <h2>Top tags</h2>
+            <ul class="top-tags">
+              {map(topTags, t =>
+                <li>
+                  <a class="tag" href={'/tag/' + t.GetStr('name')}>#{t['name']}</a>{' '}
+                  <span class="muted">{t['score']} score · {t['posts']} posts</span>
+                </li>
+              )}
+            </ul>
+          </section>
+        </aside>
+      </div>
+    </div>
+  );
+end;

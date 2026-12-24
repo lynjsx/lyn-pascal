@@ -1,0 +1,49 @@
+// @Unit('board_team')
+
+function loadTeamMap: TLynVal;
+var
+  Raw: AnsiString;
+  Parsed: TLynVal;
+  Ok: Boolean;
+begin
+  Raw := LynReadFileText(LynJoinPath(GLynConfig.RootDir, 'storage/team.json'));
+  Parsed := LynJsonDecode(Raw, Ok);
+  if Ok and (Parsed.Kind = lvObj) then Exit(Parsed);
+  Result := LynObj([
+    LynStr('1'), LynStr('Ada Lovelace'),
+    LynStr('2'), LynStr('Grace Hopper'),
+    LynStr('3'), LynStr('Alan Turing'),
+    LynStr('4'), LynStr('Katherine Johnson')
+  ]);
+end;
+
+function loadInitialsMap: TLynVal;
+var
+  Team: TLynVal;
+  I, J: SizeInt;
+  P: TLynPair;
+  Words: TStringArray;
+  Init: AnsiString;
+begin
+  Team := loadTeamMap;
+  Result := LynObj;
+  for I := 0 to Team.Len - 1 do
+  begin
+    P := LynPairAt(Team, I);
+    Words := SplitString(Trim(P.Val.AsStr), ' ');
+    Init := '';
+    for J := 0 to High(Words) do
+      if Words[J] <> '' then Init := Init + UpCase(Words[J][1]);
+    Result[P.Key] := LynStr(Init);
+  end;
+end;
+
+// @Rpc
+// @Public
+function ownerName(id: Integer): AnsiString;
+var
+  Team: TLynVal;
+begin
+  Team := loadTeamMap;
+  Result := Team.GetStr(IntToStr(id), 'Nobody');
+end;

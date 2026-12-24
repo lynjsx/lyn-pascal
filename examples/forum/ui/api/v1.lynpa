@@ -1,0 +1,277 @@
+// @Unit('forum_api')
+uses forum_format, forum_markdown, forum_users_notify, forum_search, forum_data, forum_auth;
+
+function BuildThreadsJsonResponse(const Req: TLynRequest): TLynResponse;
+var
+  Viewer, Tree, CatIds, C, Ch, Children, Feed, Threads, T, OutThreads: TLynVal;
+  Sort, CatSlug, TagName: AnsiString;
+  Page, PerPage: Integer;
+  I, J: SizeInt;
+begin
+  Viewer := CurrentUser;
+  Sort := Req.Query.GetStr('sort', 'hot');
+  CatSlug := Req.Query.GetStr('category', '');
+  TagName := Req.Query.GetStr('tag', '');
+  Page := Integer(Req.Query.GetInt('page', 1));
+  if Page < 1 then Page := 1;
+  PerPage := Integer(Req.Query.GetInt('perPage', 20));
+  if PerPage < 1 then PerPage := 1;
+  if PerPage > 100 then PerPage := 100;
+
+  CatIds := LynArr;
+  if CatSlug <> '' then
+  begin
+    Tree := CategoryTree(Viewer);
+    for I := 0 to Tree.Len - 1 do
+    begin
+      C := Tree.At[I];
+      Children := C['children'];
+      if C.GetStr('slug') = CatSlug then
+      begin
+        CatIds.Push(LynInt(C.GetInt('id')));
+        for J := 0 to Children.Len - 1 do
+          CatIds.Push(LynInt(Children.At[J].GetInt('id')));
+      end
+      else
+        for J := 0 to Children.Len - 1 do
+        begin
+          Ch := Children.At[J];
+          if Ch.GetStr('slug') = CatSlug then
+            CatIds.Push(LynInt(Ch.GetInt('id')));
+        end;
+    end;
+    if CatIds.Len = 0 then
+      Exit(LynResJson(LynObj([LynStr('error'), LynStr('Unknown category')]), 404));
+  end;
+
+  Feed := ThreadFeed(Viewer, LynObj([
+    LynStr('sort'), LynStr(Sort),
+    LynStr('categoryIds'), CatIds,
+    LynStr('tag'), LynStr(TagName),
+    LynStr('page'), LynInt(Page),
+    LynStr('perPage'), LynInt(PerPage)
+  ]));
+
+  Threads := Feed['threads'];
+  OutThreads := LynArr;
+  for I := 0 to Threads.Len - 1 do
+  begin
+    T := Threads.At[I].Clone;
+    T.Del('unread');
+    T.Del('lastRead');
+    T['url'] := LynStr('/t/' + IntToStr(T.GetInt('id')));
+    OutThreads.Push(T);
+  end;
+
+  Result := LynResJson(LynObj([
+    LynStr('threads'), OutThreads,
+    LynStr('page'), LynInt(Page),
+    LynStr('pages'), Feed['pages'],
+    LynStr('total'), Feed['total']
+  ]), 200);
+end;
+
+// @Route('GET', '/api/health')
+function apiHealth(const Req: TLynRequest): TLynResponse;
+var
+  Stats: TLynVal;
+begin
+  Stats := ForumStats;
+  Result := LynResJson(LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('app'), LynStr('Agora'),
+    LynStr('runtime'), LynStr('lyn-pascal'),
+    LynStr('threads'), Stats['threads'],
+    LynStr('posts'), Stats['posts'],
+    LynStr('users'), Stats['users']
+  ]), 200);
+end;
+
+// @Route('GET', '/api/threads')
+function apiThreadsShort(const Req: TLynRequest): TLynResponse;
+begin
+  Result := BuildThreadsJsonResponse(Req);
+end;
+
+// @Route('GET', '/api/v1/threads')
+function apiThreadsV1(const Req: TLynRequest): TLynResponse;
+begin
+  Result := BuildThreadsJsonResponse(Req);
+end;
+
+// @Route('GET', '/api/v1/threads/:id::int')
+function apiThreadV1(const Req: TLynRequest): TLynResponse;
+var
+  Viewer, T, Posts, OutPosts, P, RxIn, RxOut, ThreadClean: TLynVal;
+  Id: Int64;
+  Page: Integer;
+  I, J: SizeInt;
+  EditedVal, ReplyVal: TLynVal;
+begin
+  Viewer := CurrentUser;
+  Id := Req.Params.GetInt('id', 0);
+  Page := Integer(Req.Query.GetInt('page', 1));
+  if Page < 1 then Page := 1;
+  T := ThreadView(Id, Viewer);
+  if T.IsNull then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('Thread not found')]), 404));
+
+  Posts := ThreadPosts(T, Page, Viewer);
+  OutPosts := LynArr;
+  for I := 0 to Posts.Len - 1 do
+  begin
+    P := Posts.At[I];
+    if P.GetBool('deleted') or (not P['hiddenReason'].IsNull) then Continue;
+    RxIn := P['reactions'];
+    RxOut := LynArr;
+    for J := 0 to RxIn.Len - 1 do
+      RxOut.Push(LynObj([LynStr('emoji'), RxIn.At[J]['emoji'], LynStr('count'), RxIn.At[J]['n']]));
+    if not P['editedAt'].IsNull then EditedVal := LynStr(FormatIsoUtc(P.GetInt('editedAt'))) else EditedVal := LynNull;
+    if not P['replyTo'].IsNull then ReplyVal := P['replyTo']['id'] else ReplyVal := LynNull;
+    OutPosts.Push(LynObj([
+      LynStr('id'), P['id'],
+      LynStr('number'), P['number'],
+      LynStr('author'), LynObj([
+        LynStr('username'), P['author']['username'],
+        LynStr('name'), P['author']['name'],
+        LynStr('reputation'), P['author']['reputation']
+      ]),
+      LynStr('html'), P['html'],
+      LynStr('score'), P['score'],
+      LynStr('reactions'), RxOut,
+      LynStr('isSolution'), P['isSolution'],
+      LynStr('createdAt'), LynStr(FormatIsoUtc(P.GetInt('createdAt'))),
+      LynStr('editedAt'), EditedVal,
+      LynStr('replyTo'), ReplyVal
+    ]));
+  end;
+
+  ThreadClean := T.Clone;
+  ThreadClean.Del('subscription');
+  ThreadClean.Del('lastRead');
+  ThreadClean.Del('canModerate');
+  ThreadClean.Del('isAuthor');
+  ThreadClean.Del('authorId');
+
+  Result := LynResJson(LynObj([
+    LynStr('thread'), ThreadClean,
+    LynStr('posts'), OutPosts,
+    LynStr('page'), LynInt(Page)
+  ]), 200);
+end;
+
+// @Route('GET', '/api/v1/search')
+function apiSearchV1(const Req: TLynRequest): TLynResponse;
+var
+  Q, Sort: AnsiString;
+  Page: Integer;
+  Res, OutRes, R: TLynVal;
+  I: SizeInt;
+begin
+  Q := Req.Query.GetStr('q', '');
+  Sort := Req.Query.GetStr('sort', 'relevance');
+  Page := Integer(Req.Query.GetInt('page', 1));
+  if Page < 1 then Page := 1;
+  Res := SearchForum(Q, VisibleCategoryIds(CurrentUser), Sort, Page);
+  OutRes := LynArr;
+  for I := 0 to Res['results'].Len - 1 do
+  begin
+    R := Res['results'].At[I];
+    OutRes.Push(LynObj([
+      LynStr('postId'), R['postId'],
+      LynStr('threadId'), R['threadId'],
+      LynStr('title'), LynStr(StripHtmlTags(R.GetStr('titleHtml'))),
+      LynStr('snippet'), LynStr(StripHtmlTags(R.GetStr('snippetHtml'))),
+      LynStr('url'), LynStr('/p/' + IntToStr(R.GetInt('postId'))),
+      LynStr('score'), R['score'],
+      LynStr('isSolution'), R['isSolution']
+    ]));
+  end;
+  Result := LynResJson(LynObj([
+    LynStr('query'), LynStr(Q),
+    LynStr('total'), Res['total'],
+    LynStr('tookMs'), Res['tookMs'],
+    LynStr('results'), OutRes
+  ]), 200);
+end;
+
+// @Route('GET', '/api/v1/users/:username')
+function apiUserV1(const Req: TLynRequest): TLynResponse;
+var
+  U, Pub, Badges, Names: TLynVal;
+  I: SizeInt;
+begin
+  U := UserByName(Req.Params.GetStr('username'));
+  if U.IsNull then
+    Exit(LynResJson(LynObj([LynStr('error'), LynStr('User not found')]), 404));
+  Pub := PublicUser(U);
+  Badges := UserBadges(U.GetInt('id'));
+  Names := LynArr;
+  for I := 0 to Badges.Len - 1 do Names.Push(Badges.At[I]['name']);
+  Pub['badges'] := Names;
+  Result := LynResJson(Pub, 200);
+end;
+
+// @Route('GET', '/api/v1/categories')
+function apiCategoriesV1(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(CategoryTree(CurrentUser), 200);
+end;
+
+// @Route('GET', '/api/v1/leaderboard')
+function apiLeaderboardV1(const Req: TLynRequest): TLynResponse;
+var
+  Period: AnsiString;
+begin
+  Period := Req.Query.GetStr('period', 'week');
+  if (Period <> 'week') and (Period <> 'month') and (Period <> 'all') then Period := 'week';
+  Result := LynResJson(LeaderboardData(Period, 25), 200);
+end;
+
+// @Route('GET', '/feed.xml')
+function rssFeed(const Req: TLynRequest): TLynResponse;
+var
+  TagName, HostHdr, Base, TitleSuffix: AnsiString;
+  Feed, Threads, T: TLynVal;
+  SB: TStringBuilder;
+  I: SizeInt;
+begin
+  TagName := Req.Query.GetStr('tag', '');
+  Feed := ThreadFeed(LynNull, LynObj([
+    LynStr('sort'), LynStr('new'),
+    LynStr('tag'), LynStr(TagName),
+    LynStr('perPage'), LynInt(30),
+    LynStr('pinFirst'), LynBool(False)
+  ]));
+  HostHdr := LynHeaderGet(Req, 'host', '');
+  if HostHdr <> '' then Base := 'http://' + HostHdr else Base := 'http://127.0.0.1:8080';
+  if TagName <> '' then TitleSuffix := ' #' + XmlEscape(TagName) else TitleSuffix := '';
+
+  SB := TStringBuilder.Create(2048);
+  try
+    SB.Append('<?xml version="1.0" encoding="UTF-8"?>' + #10);
+    SB.Append('<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>');
+    SB.Append('<title>Agora' + TitleSuffix + '</title>');
+    SB.Append('<link>' + XmlEscape(Base) + '/</link>');
+    SB.Append('<description>Newest threads on Agora</description>');
+    Threads := Feed['threads'];
+    for I := 0 to Threads.Len - 1 do
+    begin
+      T := Threads.At[I];
+      SB.Append('<item>');
+      SB.Append('<title>' + XmlEscape(T.GetStr('title')) + '</title>');
+      SB.Append('<link>' + XmlEscape(Base + '/t/' + IntToStr(T.GetInt('id'))) + '</link>');
+      SB.Append('<guid isPermaLink="true">' + XmlEscape(Base + '/t/' + IntToStr(T.GetInt('id'))) + '</guid>');
+      SB.Append('<description>' + XmlEscape(ExcerptText(T.GetStr('excerpt'), 300)) + '</description>');
+      SB.Append('<category>' + XmlEscape(T['category'].GetStr('name')) + '</category>');
+      SB.Append('<dc:creator>' + XmlEscape(T['author'].GetStr('name')) + '</dc:creator>');
+      SB.Append('<pubDate>' + FormatRssDate(T.GetInt('createdAt')) + '</pubDate>');
+      SB.Append('</item>');
+    end;
+    SB.Append('</channel></rss>');
+    Result := LynResMake(200, 'application/rss+xml; charset=utf-8', SB.ToString);
+    LynResSetHeader(Result, 'Cache-Control', 'public, max-age=300');
+  finally
+    SB.Free;
+  end;
+end;

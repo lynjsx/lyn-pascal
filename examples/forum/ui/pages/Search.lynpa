@@ -1,0 +1,118 @@
+uses forum_format, forum_search, forum_data, forum_auth, forum_ui;
+
+// @Page('/search')
+function Search(props: TLynVal): TLynNode;
+var
+  viewer, res, cats, parsed, sortTabs: TLynVal;
+  q, sort, inCat, base, titlePfx: AnsiString;
+  page, totalPages: Integer;
+begin
+  viewer := CurrentUser;
+  q := Trim(props.GetStr('q', ''));
+  sort := props.GetStr('sort', 'relevance');
+  if (sort <> 'relevance') and (sort <> 'new') and (sort <> 'top') then sort := 'relevance';
+  page := Integer(props.GetInt('page', 1));
+  if page < 1 then page := 1;
+  inCat := props.GetStr('in', '');
+
+  if (q = '') and (inCat = '') then res := LynNull
+  else res := SearchForum(q, VisibleCategoryIds(viewer), sort, page, 15, inCat);
+
+  cats := CategoryTree(viewer);
+  if q <> '' then titlePfx := '“' + q + '” · ' else titlePfx := '';
+  LynPageTitle(titlePfx + 'Search · Agora');
+
+  base := '/search?q=' + LynUrlEncode(q);
+  if inCat <> '' then base := base + '&in=' + LynUrlEncode(inCat);
+
+  if not res.IsNull then
+  begin
+    parsed := res['parsed'];
+    totalPages := Integer((res.GetInt('total') + 14) div 15);
+    if totalPages < 1 then totalPages := 1;
+  end
+  else
+  begin
+    parsed := LynObj([LynStr('author'), LynStr(''), LynStr('tag'), LynStr(''), LynStr('category'), LynStr(''), LynStr('is'), LynArr]);
+    totalPages := 1;
+  end;
+
+  sortTabs := LynArr([
+    LynObj([LynStr('key'), LynStr('relevance'), LynStr('label'), LynStr('Best match')]),
+    LynObj([LynStr('key'), LynStr('new'), LynStr('label'), LynStr('Newest')]),
+    LynObj([LynStr('key'), LynStr('top'), LynStr('label'), LynStr('Top')])
+  ]);
+
+  Result := (
+    <div class="content-narrow search-page">
+      <form class="search-hero" action="/search" method="get">
+        <label class="sr-only" for="q">Search</label>
+        <input id="q" class="input input-lg" name="q" value={q} placeholder="Search threads and posts" autofocus />
+        <select class="input" name="in" aria-label="Category">
+          <option value="">All categories</option>
+          {map(cats, c => <option value={c['slug']} selected={inCat = c.GetStr('slug')}>{c['name']}</option>)}
+        </select>
+        <button class="btn btn-primary" type="submit">Search</button>
+      </form>
+      <details class="search-help">
+        <summary>Search tips</summary>
+        <table class="help-table">
+          <tbody>
+            <tr><td><code>sqlite index</code></td><td>posts with both words (stemmed: “indexes” matches)</td></tr>
+            <tr><td><code>"partial index"</code></td><td>the exact phrase</td></tr>
+            <tr><td><code>docker -compose</code></td><td>without a word</td></tr>
+            <tr><td><code>postgr*</code></td><td>words starting with</td></tr>
+            <tr><td><code>author:tomas</code> <code>tag:css</code> <code>in:frontend</code></td><td>by person, tag, category</td></tr>
+            <tr><td><code>is:solved</code> <code>is:unsolved</code> <code>is:unanswered</code> <code>is:thread</code></td><td>by state; is:thread searches opening posts only</td></tr>
+            <tr><td><code>after:2026-11-01</code></td><td>posted since a date</td></tr>
+          </tbody>
+        </table>
+      </details>
+
+      {if not res.IsNull then
+        <>
+          <div class="search-summary">
+            <span>
+              <strong>{res['total']}</strong> {if res.GetInt('total') = 1 then 'result' else 'results'}{' '}
+              <span class="muted">in {res['tookMs']} ms</span>
+            </span>
+            {(parsed.GetStr('author') <> '') ? (<span class="chip">by @{parsed['author']}</span>) : null}
+            {(parsed.GetStr('tag') <> '') ? (<span class="chip">#{parsed['tag']}</span>) : null}
+            {(parsed.GetStr('category') <> '') ? (<span class="chip">in {parsed['category']}</span>) : null}
+            {map(parsed['is'], iv => <span class="chip">is:{iv}</span>)}
+            <nav class="tabs small" aria-label="Sort results">
+              {map(sortTabs, s =>
+                <a class={if sort = s.GetStr('key') then 'tab on' else 'tab'} href={base + '&sort=' + s.GetStr('key')}>{s['label']}</a>
+              )}
+            </nav>
+          </div>
+          {if count(res['results']) = 0 then
+            <EmptyState title="Nothing found" text="Try fewer words, a prefix like cach*, or remove a filter." />
+          else
+            <ol class="results">
+              {map(res['results'], r =>
+                <li class="result">
+                  <a class="result-title" href={'/p/' + str(r['postId'])}>
+                    {LynRaw(r.GetStr('titleHtml'))}
+                    {if r.GetInt('number') > 1 then <span class="muted"> · reply #{r['number']}</span> else null}
+                  </a>
+                  <p class="result-snippet" html={r['snippetHtml']}></p>
+                  <div class="result-meta">
+                    <CategoryChip category={r['category']} />
+                    <span><Avatar name={r['author']['name']} hue={r['author']['hue']} size="xs" /> {r['author']['name']}</span>
+                    <When ts={r['createdAt']} />
+                    <span>{r['score']} votes</span>
+                    {if r.GetBool('isSolution') then <span class="solved-badge">✓ accepted answer</span>
+                     else if r.GetBool('solved') then <span class="muted">thread solved</span>
+                     else null}
+                  </div>
+                </li>
+              )}
+            </ol>}
+          <Pagination page={page} pages={totalPages} base={base + '&sort=' + sort} />
+        </>
+      else
+        <EmptyState title="Search Agora" text="Type a few words. Operators like author:, tag:, is:solved narrow it down." />}
+    </div>
+  );
+end;

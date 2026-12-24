@@ -1,0 +1,99 @@
+// @Unit('roster_job_bar')
+uses roster_actions;
+
+// @Component
+function JobProgressBar(props: TLynVal): TLynNode;
+var
+  jobId, labelTxt, snap, working, workErr: TLynVal;
+  jid: Int64;
+begin
+  jid := props.GetInt('jobId', 0);
+  jobId := LynInt(jid);
+  labelTxt := coalesce(props['label'], LynStr('Background Job'));
+  snap := state(coalesce(get_job_snapshot(jid), LynObj([
+    LynStr('id'), LynInt(jid),
+    LynStr('status'), LynStr('pending'),
+    LynStr('status_upper'), LynStr('PENDING'),
+    LynStr('progress'), LynInt(0),
+    LynStr('message'), LynStr('Queued...'),
+    LynStr('result'), LynObj,
+    LynStr('error'), LynStr('')
+  ])));
+  working := state(False);
+  workErr := state('');
+
+  Result := (
+    <div class="stack">
+      <div class="row-gap">
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          disabled={working}
+          onClick={procedure begin
+            working := true;
+            workErr := '';
+            try begin
+              process_queued_jobs(3);
+              let fresh := get_job_snapshot(jobId);
+              if fresh <> null then begin
+                snap := fresh;
+              end;
+            end catch (err) begin
+              workErr := coalesce(err.message, str(err));
+            end;
+            working := false;
+          end}
+        >
+          {if working then 'Running Worker...' else '↻ Run Queue Worker'}
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          onClick={procedure begin
+            let fresh := get_job_snapshot(jobId);
+            if fresh <> null then begin
+              snap := fresh;
+            end;
+          end}
+        >
+          ↻ Refresh Status
+        </button>
+      </div>
+
+      {(str(workErr) <> '') ? (<div class="alert alert-danger">{workErr}</div>) : (null)}
+
+      <div class={classes(['job-card', 'job-' + str(coalesce(snap['status'], 'pending'))])}>
+        <div class="job-head">
+          <strong>{labelTxt} #{jobId}</strong>
+          <span class={classes(['pill', 'pill-' + str(coalesce(snap['status'], 'pending'))])}>
+            {upper(coalesce(snap['status'], 'pending'))} · {coalesce(snap['progress'], 0)}%
+          </span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" style={'width:' + str(coalesce(snap['progress'], 0)) + '%'}></div>
+        </div>
+        <p class="job-msg">{coalesce(snap['message'], 'Queued...')}</p>
+
+        {((str(snap['status']) = 'failed') and (str(coalesce(snap['error'], '')) <> '')) ? (
+          <p class="text-danger">{snap['error']}</p>
+        ) : (null)}
+
+        {(str(get(snap['result'], 'downloadUrl', '')) <> '') ? (
+          <div>
+            <a class="btn btn-primary btn-sm" href={str(get(snap['result'], 'downloadUrl', ''))} data-reload="true">
+              ⤓ Download Payroll CSV
+            </a>
+          </div>
+        ) : (null)}
+
+        {(count(get(snap['result'], 'details', null)) > 0) ? (
+          <ul class="job-details">
+            {map(get(snap['result'], 'details', null), line =>
+              <li>{line}</li>
+            )}
+          </ul>
+        ) : (null)}
+      </div>
+    </div>
+  );
+end;

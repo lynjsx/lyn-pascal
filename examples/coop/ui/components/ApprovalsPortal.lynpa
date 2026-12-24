@@ -1,0 +1,451 @@
+// @Unit('coop_approvals')
+uses coop_store, coop_auth;
+
+function ApprovalsWithFreshData(const M, Res: TLynVal): TLynVal;
+begin
+  if Res.GetBool('ok') then
+    Result := LynObj([LynStr('ok'), LynBool(True), LynStr('data'), CoopGetApprovalsData(M.GetInt('id'))])
+  else
+    Result := Res;
+end;
+
+// @Rpc
+// @Auth
+function submitMemberDecision(TargetId: Int64; const Decision: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := ApprovalsWithFreshData(M, CoopApproveMemberSignup(M.GetInt('id'), TargetId, Decision));
+end;
+
+// @Rpc
+// @Auth
+function submitStaffLoanDecision(LoanId: Int64; const Decision, Note: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := ApprovalsWithFreshData(M, CoopReviewLoanStaff(M.GetInt('id'), LoanId, Decision, Note));
+end;
+
+// @Rpc
+// @Auth
+function submitBoardLoanDecision(LoanId: Int64; const Vote, Note: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := ApprovalsWithFreshData(M, CoopReviewLoanBoard(M.GetInt('id'), LoanId, Vote, Note));
+end;
+
+// @Rpc
+// @Auth
+function submitDisburseLoan(LoanId: Int64): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := ApprovalsWithFreshData(M, CoopDisburseLoan(M.GetInt('id'), LoanId));
+end;
+
+// @Rpc
+// @Auth
+function submitPettyCashAction(VoucherId: Int64; const Action: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := ApprovalsWithFreshData(M, CoopActionPettyCashVoucher(M.GetInt('id'), VoucherId, Action, 0, ''));
+end;
+
+// @Component
+function ApprovalsPortal(props: TLynVal): TLynNode;
+var
+  initial, canStaff, canBoard: TLynVal;
+  data, reviewNote, busy, feedback, feedbackTone: TLynVal;
+begin
+  initial := props['initial'];
+  canStaff := LynBool(initial['actor'].GetBool('isEmployee') or initial['actor'].GetBool('isDirector'));
+  canBoard := LynBool(initial['actor'].GetBool('isDirector'));
+
+  data := state(initial);
+  reviewNote := state('');
+  busy := state(False);
+  feedback := state('');
+  feedbackTone := state('info');
+
+  Result := (
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      {LynIf(not truthy(canStaff), (
+        <div class="alert alert-warning">
+          You are viewing the Approvals Queue in read-only mode. Switch to an Employee (Marco / Sofia / David) or Board Director (Elena / Ramon) to approve items.
+        </div>
+      ), (null))}
+
+      {LynIf(feedback <> '', (<div class={'alert alert-' + str(feedbackTone)}>{feedback}</div>), (null))}
+
+      <div class="card">
+        <div class="field" style="max-width:460px;">
+          <label for="app-note">Reviewer Remarks (Optional for loan approvals/rejections)</label>
+          <input id="app-note" value={reviewNote} onInput={procedure(e) begin reviewNote := e.target.value; end} placeholder="e.g., CBU verified, approved for release" />
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">1. Pending Membership Signups ({count(data['pendingMembers'])})</h2>
+            <div class="card-sub">New member applications awaiting approval before activation</div>
+          </div>
+        </div>
+        {LynIf(count(data['pendingMembers']) = 0, (
+          <div class="empty-state">No pending membership applications.</div>
+        ), (
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Code</th>
+                  <th>Applicant</th>
+                  <th>Email / Dept</th>
+                  <th class="num">CBU Pledge</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {map(data['pendingMembers'], pm =>
+                  <tr key={pm['id']}>
+                    <td class="mono">{pm['memberCode']}</td>
+                    <td><strong>{pm['name']}</strong></td>
+                    <td>{pm['email']} · {pm['department']}</td>
+                    <td class="num">₱{formatMoney(pm['pledgedShareCapital'])}</td>
+                    <td>
+                      {LynIf(truthy(canStaff), (
+                        <div class="row-actions">
+                          <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={procedure begin
+                            busy := true;
+                            let res := submitMemberDecision(pm['id'], 'approve');
+                            busy := false;
+                            if truthy(res['ok']) then begin
+                              feedbackTone := 'success';
+                              feedback := 'Member approved & initial CBU credited!';
+                              data := res['data'];
+                            end else begin
+                              feedbackTone := 'danger';
+                              feedback := coalesce(res['error'], 'Action failed.');
+                            end;
+                          end}>Approve & Activate</button>
+                          <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={procedure begin
+                            busy := true;
+                            let res := submitMemberDecision(pm['id'], 'reject');
+                            busy := false;
+                            if truthy(res['ok']) then begin
+                              feedbackTone := 'success';
+                              feedback := 'Membership application rejected.';
+                              data := res['data'];
+                            end else begin
+                              feedbackTone := 'danger';
+                              feedback := coalesce(res['error'], 'Action failed.');
+                            end;
+                          end}>Reject</button>
+                        </div>
+                      ), (
+                        <span class="badge badge-warning">Pending Staff</span>
+                      ))}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">2. Staff Loan Review & Disbursement ({count(data['staffLoanQueue'])})</h2>
+            <div class="card-sub">Loans that passed co-maker consent and await Credit Officer approval or disbursement</div>
+          </div>
+        </div>
+        {LynIf(count(data['staffLoanQueue']) = 0, (
+          <div class="empty-state">No loans awaiting staff review or disbursement.</div>
+        ), (
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Loan #</th>
+                  <th>Borrower</th>
+                  <th>Type</th>
+                  <th class="num">Amount</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {map(data['staffLoanQueue'], l =>
+                  <tr key={l['id']}>
+                    <td class="mono">{l['loanNumber']}</td>
+                    <td>{l['memberName']}</td>
+                    <td>{l['configName']}</td>
+                    <td class="num">₱{formatMoney(l['principal'])}</td>
+                    <td><span class="badge badge-info">{l['status']}</span></td>
+                    <td>
+                      {LynIf(truthy(canStaff) and (l['status'] = 'pending_staff'), (
+                        <div class="row-actions">
+                          <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={procedure begin
+                            busy := true;
+                            let res := submitStaffLoanDecision(l['id'], 'approve', str(reviewNote));
+                            busy := false;
+                            if truthy(res['ok']) then begin
+                              reviewNote := '';
+                              feedbackTone := 'success';
+                              feedback := 'Loan reviewed and forwarded!';
+                              data := res['data'];
+                            end else begin
+                              feedbackTone := 'danger';
+                              feedback := coalesce(res['error'], 'Review failed.');
+                            end;
+                          end}>Approve</button>
+                          <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={procedure begin
+                            busy := true;
+                            let res := submitStaffLoanDecision(l['id'], 'reject', str(reviewNote));
+                            busy := false;
+                            if truthy(res['ok']) then begin
+                              reviewNote := '';
+                              feedbackTone := 'success';
+                              feedback := 'Loan rejected.';
+                              data := res['data'];
+                            end else begin
+                              feedbackTone := 'danger';
+                              feedback := coalesce(res['error'], 'Review failed.');
+                            end;
+                          end}>Reject</button>
+                        </div>
+                      ), (LynIf(truthy(canStaff) and (l['status'] = 'approved'), (
+                        <button type="button" class="btn btn-accent btn-sm" disabled={busy} onClick={procedure begin
+                          busy := true;
+                          let res := submitDisburseLoan(l['id']);
+                          busy := false;
+                          if truthy(res['ok']) then begin
+                            feedbackTone := 'success';
+                            feedback := 'Loan disbursed and amortization schedule generated!';
+                            data := res['data'];
+                          end else begin
+                            feedbackTone := 'danger';
+                            feedback := coalesce(res['error'], 'Disbursement failed.');
+                          end;
+                        end}>Disburse Funds / Release</button>
+                      ), (
+                        <span class="muted">Staff required</span>
+                      ))))}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">3. Board Loan Queue ({count(data['boardLoanQueue'])})</h2>
+              <div class="card-sub">High-value loans requiring Board of Directors quorum</div>
+            </div>
+            <a class="btn btn-sm" href="/board">Board Portal</a>
+          </div>
+          {LynIf(count(data['boardLoanQueue']) = 0, (
+            <div class="empty-state">No loans currently awaiting Board vote.</div>
+          ), (
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Loan #</th>
+                    <th>Borrower</th>
+                    <th class="num">Amount</th>
+                    <th>Votes</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {map(data['boardLoanQueue'], l =>
+                    <tr key={l['id']}>
+                      <td class="mono">{l['loanNumber']}</td>
+                      <td>{l['memberName']}</td>
+                      <td class="num">₱{formatMoney(l['principal'])}</td>
+                      <td><span class="badge">{count(l['boardVotes'])} cast</span></td>
+                      <td>
+                        {LynIf(truthy(canBoard), (
+                          <div class="row-actions">
+                            <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={procedure begin
+                              busy := true;
+                              let res := submitBoardLoanDecision(l['id'], 'approve', str(reviewNote));
+                              busy := false;
+                              if truthy(res['ok']) then begin
+                                reviewNote := '';
+                                feedbackTone := 'success';
+                                feedback := 'Board vote recorded.';
+                                data := res['data'];
+                              end else begin
+                                feedbackTone := 'danger';
+                                feedback := coalesce(res['error'], 'Board vote failed.');
+                              end;
+                            end}>Vote Approve</button>
+                            <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={procedure begin
+                              busy := true;
+                              let res := submitBoardLoanDecision(l['id'], 'reject', str(reviewNote));
+                              busy := false;
+                              if truthy(res['ok']) then begin
+                                reviewNote := '';
+                                feedbackTone := 'success';
+                                feedback := 'Board vote recorded.';
+                                data := res['data'];
+                              end else begin
+                                feedbackTone := 'danger';
+                                feedback := coalesce(res['error'], 'Board vote failed.');
+                              end;
+                            end}>Vote Reject</button>
+                          </div>
+                        ), (
+                          <span class="muted">Directors only</span>
+                        ))}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          ))}
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">4. Petty Cash Approvals ({count(data['pettyCashQueue'])})</h2>
+              <div class="card-sub">Vouchers awaiting approval or cash release</div>
+            </div>
+            <a class="btn btn-sm" href="/petty-cash">Petty Cash</a>
+          </div>
+          {LynIf(count(data['pettyCashQueue']) = 0, (
+            <div class="empty-state">No pending petty cash vouchers.</div>
+          ), (
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Voucher</th>
+                    <th>Payee</th>
+                    <th class="num">Amount</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {map(data['pettyCashQueue'], v =>
+                    <tr key={v['id']}>
+                      <td class="mono">{v['voucherNo']}</td>
+                      <td>{v['payee']}</td>
+                      <td class="num">₱{formatMoney(v['amount'])}</td>
+                      <td><span class="badge badge-warning">{v['status']}</span></td>
+                      <td>
+                        {LynIf(truthy(canStaff) and (v['status'] = 'requested'), (
+                          <div class="row-actions">
+                            <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={procedure begin
+                              busy := true;
+                              let res := submitPettyCashAction(v['id'], 'approve');
+                              busy := false;
+                              if truthy(res['ok']) then begin
+                                feedbackTone := 'success';
+                                feedback := 'Petty cash voucher updated (approve).';
+                                data := res['data'];
+                              end else begin
+                                feedbackTone := 'danger';
+                                feedback := coalesce(res['error'], 'Petty cash action failed.');
+                              end;
+                            end}>Approve</button>
+                            <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={procedure begin
+                              busy := true;
+                              let res := submitPettyCashAction(v['id'], 'reject');
+                              busy := false;
+                              if truthy(res['ok']) then begin
+                                feedbackTone := 'success';
+                                feedback := 'Petty cash voucher updated (reject).';
+                                data := res['data'];
+                              end else begin
+                                feedbackTone := 'danger';
+                                feedback := coalesce(res['error'], 'Petty cash action failed.');
+                              end;
+                            end}>Reject</button>
+                          </div>
+                        ), (LynIf(truthy(canStaff) and (v['status'] = 'approved'), (
+                          <button type="button" class="btn btn-accent btn-sm" disabled={busy} onClick={procedure begin
+                            busy := true;
+                            let res := submitPettyCashAction(v['id'], 'disburse');
+                            busy := false;
+                            if truthy(res['ok']) then begin
+                              feedbackTone := 'success';
+                              feedback := 'Petty cash voucher updated (disburse).';
+                              data := res['data'];
+                            end else begin
+                              feedbackTone := 'danger';
+                              feedback := coalesce(res['error'], 'Petty cash action failed.');
+                            end;
+                          end}>Disburse</button>
+                        ), (null))))}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">5. Loans Awaiting Co-Maker Acceptance ({count(data['awaitingCoMakerLoans'])})</h2>
+        </div>
+        {LynIf(count(data['awaitingCoMakerLoans']) = 0, (
+          <div class="empty-state">No loans blocked on co-makers.</div>
+        ), (
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Loan #</th>
+                  <th>Borrower</th>
+                  <th>Product</th>
+                  <th class="num">Amount</th>
+                  <th>Co-Maker Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {map(data['awaitingCoMakerLoans'], l =>
+                  <tr key={l['id']}>
+                    <td class="mono">{l['loanNumber']}</td>
+                    <td>{l['memberName']}</td>
+                    <td>{l['configName']}</td>
+                    <td class="num">₱{formatMoney(l['principal'])}</td>
+                    <td>{join(map(filter(data['coMakerRequests'], c => c['loanId'] = l['id']), c => str(c['coMakerName']) + ': ' + str(c['status'])), ' · ')}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+end;

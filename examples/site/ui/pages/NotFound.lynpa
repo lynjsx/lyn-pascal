@@ -1,0 +1,11 @@
+// @NotFound
+function NotFound(props: TLynVal): TLynNode;
+begin
+  LynPageTitle('Not found');
+  Result := (
+    <section>
+      <h1>Nothing here</h1>
+      <p>There is no page at {LynPagePath}. <a href="/">Go home</a></p>
+    </section>
+  );
+end;

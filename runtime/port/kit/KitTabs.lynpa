@@ -1,0 +1,22 @@
+// @Unit('kit_tabs')
+
+// Several texts in one place, one of them shown.
+// <KitTabs tabs={LynArr([LynObj(['label', 'Size', 'text', '30 x 40 cm']), LynObj(['label', 'Care', 'text', 'Wash at 30 degrees'])])} />
+// @Component
+function KitTabs(props: TLynVal): TLynNode;
+var
+  tabs, current: TLynVal;
+begin
+  tabs := props['tabs'];
+  current := state(0);
+  Result := (
+    <div class="kit-tabs">
+      <div role="tablist">
+        {map(tabs, (t, i) =>
+          <button key={i} type="button" role="tab" aria-selected={if i = current then 'true' else 'false'} onClick={procedure begin current := i; end}>{t['label']}</button>
+        )}
+      </div>
+      <p role="tabpanel">{tabs[current]['text']}</p>
+    </div>
+  );
+end;

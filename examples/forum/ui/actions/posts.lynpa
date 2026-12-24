@@ -1,0 +1,238 @@
+// @Unit('forum_actions_posts')
+uses forum_format, forum_markdown, forum_users_notify, forum_search, forum_data, forum_auth;
+
+function PostUrl(PostId: Int64): AnsiString;
+var
+  Loc: TLynVal;
+begin
+  Loc := PostLocation(PostId);
+  if Loc.IsNull then ForumFail('Post not found.', 404);
+  Result := '/t/' + IntToStr(Loc.GetInt('threadId')) + '?page=' + IntToStr(Loc.GetInt('page')) + '#p' + IntToStr(Loc.GetInt('number'));
+end;
+
+// @Rpc
+// @Auth
+function replyToThread(threadId: Int64; const body: AnsiString; replyToId: Int64): TLynVal;
+var
+  U, Res: TLynVal;
+  Held: Boolean;
+begin
+  U := RequireUser;
+  Res := CreatePost(U, threadId, Trim(body), replyToId);
+  Held := ScreenPost(Res.GetInt('postId'));
+  Result := LynObj([
+    LynStr('url'), LynStr('/t/' + IntToStr(threadId) + '?page=' + IntToStr(Res.GetInt('page')) + '#p' + IntToStr(Res.GetInt('number'))),
+    LynStr('held'), LynBool(Held)
+  ]);
+end;
+
+// @Rpc
+// @Auth
+function startThread(categoryId: Int64; const title, body: AnsiString; const tags, poll: TLynVal): AnsiString;
+var
+  U, PollArg, Res: TLynVal;
+begin
+  U := RequireUser;
+  if (poll.Kind = lvObj) and poll.GetBool('enabled', False) then PollArg := poll else PollArg := LynNull;
+  Res := CreateThread(U, categoryId, title, Trim(body), tags, PollArg);
+  ScreenPost(Res.GetInt('postId'));
+  Result := '/t/' + IntToStr(Res.GetInt('threadId'));
+end;
+
+// @Rpc
+// @Auth
+function previewMarkdown(const body: AnsiString): AnsiString;
+begin
+  RequireUser;
+  if Length(body) > 20000 then ForumFail('Too long to preview.', 413);
+  if Trim(body) = '' then Exit('<p class="muted">Nothing to preview yet.</p>');
+  Result := RenderMarkdown(body);
+end;
+
+// @Rpc
+// @Auth
+function saveEdit(postId: Int64; const body, reason: AnsiString): TLynVal;
+begin
+  Result := EditPost(RequireUser, postId, body, reason);
+end;
+
+// @Rpc
+// @Auth
+function removePost(postId: Int64; const reason: AnsiString): TLynVal;
+var
+  Res: TLynVal;
+begin
+  Res := DeletePost(RequireUser, postId, reason);
+  Result := LynObj([LynStr('redirect'), LynStr(Res.GetStr('redirect', ''))]);
+end;
+
+// @Rpc
+// @Auth
+// @Permission('forum.moderate', 'Moderate community content', 'Moderation')
+function undeletePost(postId: Int64): Boolean;
+begin
+  RestorePost(RequireUser, postId);
+  Result := True;
+end;
+
+// @Rpc
+// @Auth
+function castVote(postId: Int64; value: Integer): TLynVal;
+begin
+  Result := VotePost(RequireUser, postId, value);
+end;
+
+// @Rpc
+// @Auth
+function react(postId: Int64; const emoji: AnsiString): TLynVal;
+begin
+  Result := ToggleReaction(RequireUser, postId, emoji);
+end;
+
+// @Rpc
+// @Auth
+function bookmark(postId: Int64): Boolean;
+begin
+  Result := ToggleBookmark(RequireUser, postId);
+end;
+
+// @Rpc
+// @Auth
+function acceptAnswer(postId: Int64): AnsiString;
+begin
+  ToggleSolution(RequireUser, postId);
+  Result := PostUrl(postId);
+end;
+
+// @Rpc
+// @Auth
+function flag(postId: Int64; const reason, detail: AnsiString): TLynVal;
+begin
+  Result := FlagPost(RequireUser, postId, reason, detail);
+end;
+
+// @Rpc
+// @Auth
+// @Permission('forum.moderate', 'Moderate community content', 'Moderation')
+function setHidden(postId: Int64; hidden: Boolean; const reason: AnsiString): Boolean;
+begin
+  SetPostHidden(RequireUser, postId, hidden, reason);
+  Result := hidden;
+end;
+
+// @Rpc
+// @Public
+function revisionsOf(postId: Int64): TLynVal;
+var
+  Viewer, P, Visible: TLynVal;
+  Own, CanCat: Boolean;
+  I: SizeInt;
+begin
+  Viewer := CurrentUser;
+  P := DbOne('SELECT p.hidden_reason, p.deleted_at, p.user_id, t.category_id FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = ?', [LynInt(postId)]);
+  if P.IsNull then ForumFail('Post not found.', 404);
+  Own := (not Viewer.IsNull) and (Viewer.GetInt('id') = P.GetInt('user_id'));
+  Visible := VisibleCategoryIds(Viewer);
+  CanCat := False;
+  for I := 0 to Visible.Len - 1 do
+    if Visible.At[I].AsInt(0) = P.GetInt('category_id') then begin CanCat := True; Break; end;
+  if (not CanCat) or (((not P['hidden_reason'].IsNull) or (not P['deleted_at'].IsNull)) and (not Own) and (not IsStaff(Viewer))) then
+    ForumFail('Post not found.', 404);
+  Result := PostRevisions(postId);
+end;
+
+// @Rpc
+// @Auth
+function mentionSuggestions(const prefix: AnsiString): TLynVal;
+begin
+  RequireUser;
+  Result := SuggestUsers(prefix, 6);
+end;
+
+// @Rpc
+// @Auth
+function votePoll(pollId: Int64; const optionIds: TLynVal): TLynVal;
+begin
+  Result := CastPollVote(RequireUser, pollId, optionIds);
+end;
+
+// @Rpc
+// @Auth
+function closePoll(pollId: Int64; closed: Boolean): TLynVal;
+begin
+  Result := SetPollClosed(RequireUser, pollId, closed);
+end;
+
+// @Rpc
+// @Auth
+function setThreadNotify(threadId: Int64; const level: AnsiString): AnsiString;
+begin
+  Result := SetSubscription(RequireUser, threadId, level);
+end;
+
+// @Rpc
+// @Auth
+function moderateThread(threadId: Int64; const changes: TLynVal): AnsiString;
+var
+  Allowed: TLynVal;
+begin
+  Allowed := LynObj;
+  if changes.Kind = lvObj then
+  begin
+    if changes.Has('pinned') then Allowed['pinned'] := changes['pinned'];
+    if changes.Has('locked') then Allowed['locked'] := changes['locked'];
+    if changes.Has('categoryId') then Allowed['categoryId'] := changes['categoryId'];
+    if changes.Has('title') then Allowed['title'] := changes['title'];
+    if changes.Has('tags') then Allowed['tags'] := changes['tags'];
+  end;
+  UpdateThread(RequireUser, threadId, Allowed);
+  Result := '/t/' + IntToStr(threadId);
+end;
+
+// @Rpc
+// @Auth
+function deleteWholeThread(threadId: Int64; const reason: AnsiString): AnsiString;
+var
+  U, T: TLynVal;
+begin
+  U := RequireUser;
+  T := ThreadRow(threadId);
+  if T.IsNull then ForumFail('Thread not found.', 404);
+  if (not IsStaff(U)) and ((T.GetInt('user_id') <> U.GetInt('id')) or (T.GetInt('reply_count') > 0)) then
+    ForumFail('Only moderators can delete a thread with replies.', 403);
+  DeleteThread(U, threadId, reason);
+  Result := '/';
+end;
+
+// @Rpc
+// @Public
+function pulse(threadId, afterNumber: Int64): TLynVal;
+var
+  T, Visible: TLynVal;
+  CanSee: Boolean;
+  I: SizeInt;
+begin
+  T := ThreadRow(threadId);
+  if T.IsNull or (not T['deleted_at'].IsNull) then ForumFail('Thread not found.', 404);
+  Visible := VisibleCategoryIds(CurrentUser);
+  CanSee := False;
+  for I := 0 to Visible.Len - 1 do
+    if Visible.At[I].AsInt(0) = T.GetInt('category_id') then begin CanSee := True; Break; end;
+  if not CanSee then ForumFail('Thread not found.', 404);
+  Result := ThreadPulse(threadId, afterNumber);
+end;
+
+// @Rpc
+// @Public
+function similarTo(const title: AnsiString): TLynVal;
+begin
+  if Length(Trim(title)) < 8 then Exit(LynArr);
+  Result := SimilarThreads(title, VisibleCategoryIds(CurrentUser));
+end;
+
+// @Rpc
+// @Public
+function searchSuggest(const q: AnsiString): TLynVal;
+begin
+  Result := QuickSuggest(q, VisibleCategoryIds(CurrentUser));
+end;

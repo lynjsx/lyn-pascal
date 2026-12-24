@@ -1,0 +1,57 @@
+[
+ {
+  "name": "KitAlert",
+  "version": "1.0.0",
+  "category": "Feedback",
+  "description": "A message with a tone, which its reader can close",
+  "tags": [
+   "alert",
+   "message"
+  ],
+  "source": "// @Unit('kit_alert')\n\n// A message with a tone, which its reader can close.\n// <KitAlert tone=\"warning\" title=\"Almost full\"><p>12 seats are left.</p></KitAlert>\n// Tones: info, success, warning, danger.\n// @Component\nfunction KitAlert(props: TLynVal): TLynNode;\nvar\n  shown, tone, title: TLynVal;\nbegin\n  shown := state(True);\n  tone := props.GetStr('tone', 'info');\n  title := props.GetStr('title');\n  Result := (\n    <div class={'kit-alert kit-alert-' + tone} role=\"status\" hidden={not shown} style=\"border:1px solid #cbd5e1;border-left-width:4px;border-radius:8px;padding:.75rem 1rem;margin:0 0 1rem\">\n      <button type=\"button\" aria-label=\"Close\" style=\"float:right;border:0;background:none;cursor:pointer\" onClick={procedure begin shown := False; end}>x</button>\n      <strong>{title}</strong>\n      {props['children']}\n    </div>\n  );\nend;\n"
+ },
+ {
+  "name": "KitCard",
+  "version": "1.0.0",
+  "category": "Layout",
+  "description": "A box with a heading",
+  "tags": [
+   "card",
+   "box"
+  ],
+  "source": "// @Unit('kit_card')\n\n// A box with a heading.\n// <KitCard title=\"Orders\" note=\"Today\"><p>12</p></KitCard>\n// @Component\nfunction KitCard(props: TLynVal): TLynNode;\nbegin\n  Result := (\n    <section class=\"kit-card\" style=\"border:1px solid #e2e8f0;border-radius:12px;padding:1rem 1.25rem;margin:0 0 1rem\">\n      <header>\n        <h3 style=\"margin:0\">{props.GetStr('title')}</h3>\n        <small>{props.GetStr('note')}</small>\n      </header>\n      {props['children']}\n    </section>\n  );\nend;\n"
+ },
+ {
+  "name": "KitDialog",
+  "version": "1.0.0",
+  "category": "Overlay",
+  "description": "A button that opens a dialog over the page",
+  "tags": [
+   "dialog",
+   "modal"
+  ],
+  "source": "// @Unit('kit_dialog')\n\n// A button that opens a dialog over the page.\n// <KitDialog label=\"Terms\" title=\"Our terms\"><p>...</p></KitDialog>\n// @Component\nfunction KitDialog(props: TLynVal): TLynNode;\nvar\n  shown, level, label_, title: TLynVal;\nbegin\n  shown := state(False);\n  level := state(0);\n  label_ := props.GetStr('label', 'Open');\n  title := props.GetStr('title');\n  Result := (\n    <span class=\"kit-dialog\">\n      <button type=\"button\" aria-haspopup=\"dialog\" onClick={procedure begin level := z_index_next('modal'); shown := True; end}>{label_}</button>\n      <span hidden={not shown} role=\"dialog\" aria-modal=\"true\" aria-label={title} style={'position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:' + str(level)}>\n        <span style=\"display:block;max-width:32rem;margin:15vh auto;padding:1.25rem;border-radius:12px;background:#fff;color:#0f172a\">\n          <strong>{title}</strong>\n          {props['children']}\n          <button type=\"button\" onClick={procedure begin shown := False; end}>Close</button>\n        </span>\n      </span>\n    </span>\n  );\nend;\n"
+ },
+ {
+  "name": "KitTable",
+  "version": "1.0.0",
+  "category": "Data",
+  "description": "A table that its reader can search and sort",
+  "tags": [
+   "table",
+   "search",
+   "sort"
+  ],
+  "source": "// @Unit('kit_table')\n\n// A table that its reader can search and sort.\n// <KitTable columns={LynArr(['name', 'city'])} rows={DbQuery('SELECT id, name, city FROM shops')} />\n// The rows go to the browser as they are, so choose the columns in the query.\n// @Component\nfunction KitTable(props: TLynVal): TLynNode;\nvar\n  columns, rows, wanted: TLynVal;\nbegin\n  columns := props['columns'];\n  rows := state(props['rows']);\n  wanted := state('');\n  Result := (\n    <div class=\"kit-table\">\n      <input type=\"search\" aria-label=\"Search\" placeholder=\"Search\" value={wanted} onInput={procedure(e) begin wanted := e.target.value; end} />\n      <table>\n        <thead>\n          <tr>{map(columns, c => <th key={c}><button type=\"button\" onClick={procedure begin rows := sort(rows, (a, b) => if a[c] < b[c] then -1 else if a[c] > b[c] then 1 else 0); end}>{c}</button></th>)}</tr>\n        </thead>\n        <tbody>\n          {map(filter(rows, r => (wanted = '') or some(columns, c => containstext(str(r[c]), wanted))), (r, i) =>\n            <tr key={i}>{map(columns, c => <td key={c}>{r[c]}</td>)}</tr>\n          )}\n        </tbody>\n      </table>\n      <p>{count(rows)} in all</p>\n    </div>\n  );\nend;\n"
+ },
+ {
+  "name": "KitTabs",
+  "version": "1.0.0",
+  "category": "Navigation",
+  "description": "Several texts in one place, one of them shown",
+  "tags": [
+   "tabs"
+  ],
+  "source": "// @Unit('kit_tabs')\n\n// Several texts in one place, one of them shown.\n// <KitTabs tabs={LynArr([LynObj(['label', 'Size', 'text', '30 x 40 cm']), LynObj(['label', 'Care', 'text', 'Wash at 30 degrees'])])} />\n// @Component\nfunction KitTabs(props: TLynVal): TLynNode;\nvar\n  tabs, current: TLynVal;\nbegin\n  tabs := props['tabs'];\n  current := state(0);\n  Result := (\n    <div class=\"kit-tabs\">\n      <div role=\"tablist\">\n        {map(tabs, (t, i) =>\n          <button key={i} type=\"button\" role=\"tab\" aria-selected={if i = current then 'true' else 'false'} onClick={procedure begin current := i; end}>{t['label']}</button>\n        )}\n      </div>\n      <p role=\"tabpanel\">{tabs[current]['text']}</p>\n    </div>\n  );\nend;\n"
+ }
+]

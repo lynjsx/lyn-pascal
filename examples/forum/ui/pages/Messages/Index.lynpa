@@ -1,0 +1,83 @@
+uses forum_messages, forum_auth, forum_ui, forum_inbox;
+
+// @Page('/messages')
+function MessagesIndex(props: TLynVal): TLynNode;
+var
+  user, list: TLynVal;
+begin
+  user := PageUser;
+  list := ConversationList(user.GetInt('id'));
+  LynPageTitle('Messages · Agora');
+  Result := (
+    <div class="content-narrow">
+      <div class="page-head">
+        <h1>Messages</h1>
+        <a class="btn btn-primary btn-sm" href="/messages/new">+ New message</a>
+      </div>
+      {if list.Len = 0 then
+        <EmptyState title="No conversations yet" text="Start one from someone’s profile, or with New message." />
+      else
+        <ol class="conv-list">
+          {map(list, c =>
+            <li class={if c.GetInt('unread') > 0 then 'conv-row unread' else 'conv-row'}>
+              <div class="conv-avatars">
+                {map(slice(c['members'], 0, 3), m => <Avatar name={m['name']} hue={m['hue']} size="sm" />)}
+              </div>
+              <a class="conv-main" href={'/messages/' + str(c['id'])}>
+                <strong>{c['subject']}</strong>
+                <span class="muted">with {c['memberNames']}</span>
+                <span class="conv-preview">{c['lastAuthor']}: {c['preview']}</span>
+              </a>
+              <div class="conv-side">
+                <When ts={c['lastMessageAt']} />
+                {if c.GetInt('unread') > 0 then <span class="count-pill static">{c['unread']}</span> else null}
+              </div>
+            </li>
+          )}
+        </ol>}
+    </div>
+  );
+end;
+
+// @Page('/messages/new')
+function NewMessage(props: TLynVal): TLynNode;
+var
+  toUsers: AnsiString;
+begin
+  PageUser;
+  toUsers := props.GetStr('to', '');
+  LynPageTitle('New message · Agora');
+  Result := (
+    <div class="content-narrow">
+      <div class="page-head"><h1>New message</h1></div>
+      <section class="card"><NewConversationForm to={toUsers} /></section>
+    </div>
+  );
+end;
+
+// @Page('/messages/:id::int')
+function Conversation(props: TLynVal): TLynNode;
+var
+  user, c, msgs: TLynVal;
+  id, lastId: Int64;
+begin
+  user := PageUser;
+  id := props.GetInt('id', 0);
+  c := ConversationView(id, user.GetInt('id'));
+  if c.IsNull then LynPageNotFound;
+  MarkConversationRead(id, user.GetInt('id'));
+  msgs := c['messages'];
+  if msgs.Len > 0 then lastId := msgs.At[msgs.Len - 1].GetInt('id') else lastId := 0;
+  LynPageTitle(c.GetStr('subject') + ' · Messages · Agora');
+  Result := (
+    <div class="content-narrow">
+      <nav class="crumbs"><a href="/messages">Messages</a> ›</nav>
+      <div class="page-head">
+        <h1>{c['subject']}</h1>
+        <span class="muted">with {c['memberNames']}</span>
+      </div>
+      <MessageHistory messages={msgs} viewerId={user.GetInt('id')} lastReadId={c['lastReadId']} />
+      <ChatThread conversationId={id} lastId={lastId} viewerId={user.GetInt('id')} />
+    </div>
+  );
+end;

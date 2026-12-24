@@ -1,0 +1,35 @@
+# What the build writes
+/build/
+/bin/
+*.o
+*.ppu
+*.compiled
+*.or
+*.rsj
+*.a
+*.dylib
+*.so
+
+# What an app writes while it runs. The slashes matter: "data/" would also hide examples/forum/ui/data, which is
+# source code. runtime/dist is tracked: an installed copy needs it.
+.lyn-cache/
+/dist/
+/examples/database/
+/examples/*/dist/
+/examples/*/storage/
+/storage/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+node_modules/
+coverage/
+.DS_Store

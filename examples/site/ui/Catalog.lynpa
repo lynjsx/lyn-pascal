@@ -1,0 +1,16 @@
+// @Unit('site_catalog')
+
+function catalog: TLynVal;
+begin
+  Result := LynObj([
+    LynStr('green-tea'), LynObj([LynStr('sku'), LynStr('green-tea'), LynStr('name'), LynStr('Green tea'), LynStr('price'), LynInt(450), LynStr('about'), LynStr('Sencha from Shizuoka.')]),
+    LynStr('black-tea'), LynObj([LynStr('sku'), LynStr('black-tea'), LynStr('name'), LynStr('Black tea'), LynStr('price'), LynInt(390), LynStr('about'), LynStr('Assam, strong and malty.')]),
+    LynStr('mug'), LynObj([LynStr('sku'), LynStr('mug'), LynStr('name'), LynStr('Mug'), LynStr('price'), LynInt(1200), LynStr('about'), LynStr('Stoneware, 350 ml.')]),
+    LynStr('teapot'), LynObj([LynStr('sku'), LynStr('teapot'), LynStr('name'), LynStr('Teapot'), LynStr('price'), LynInt(3400), LynStr('about'), LynStr('Cast iron, 0.8 l.')])
+  ]);
+end;
+
+function money(cents: Int64): AnsiString;
+begin
+  Result := '$' + LynFormatFloat('#,##0.00', cents / 100.0);
+end;

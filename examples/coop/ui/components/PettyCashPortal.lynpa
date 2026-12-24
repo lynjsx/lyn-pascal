@@ -1,0 +1,340 @@
+// @Unit('coop_petty_cash')
+uses coop_store, coop_auth;
+
+function PettyCashWithFreshData(const M, Res: TLynVal): TLynVal;
+begin
+  if Res.GetBool('ok') then
+    Result := LynObj([LynStr('ok'), LynBool(True), LynStr('data'), CoopGetPettyCashData(M.GetInt('id'))])
+  else
+    Result := Res;
+end;
+
+// @Rpc
+// @Auth
+function submitPettyVoucher(const Payee, Category: AnsiString; Amount: Double; const Purpose, ReceiptRef: AnsiString): TLynVal;
+var
+  M, InObj: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  InObj := LynObj([
+    LynStr('payee'), LynStr(Payee),
+    LynStr('category'), LynStr(Category),
+    LynStr('amount'), LynFloat(Amount),
+    LynStr('purpose'), LynStr(Purpose),
+    LynStr('receiptRef'), LynStr(ReceiptRef)
+  ]);
+  Result := PettyCashWithFreshData(M, CoopCreatePettyCashVoucher(M.GetInt('id'), InObj));
+end;
+
+// @Rpc
+// @Auth
+function submitVoucherStep(VoucherId: Int64; const Action: AnsiString; ActualSpent: Double; const ReceiptRef: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := PettyCashWithFreshData(M, CoopActionPettyCashVoucher(M.GetInt('id'), VoucherId, Action, ActualSpent, ReceiptRef));
+end;
+
+// @Rpc
+// @Auth
+function submitReplenish(Amount: Double; const Note: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := PettyCashWithFreshData(M, CoopReplenishPettyCash(M.GetInt('id'), Amount, Note));
+end;
+
+// @Component
+function PettyCashPortal(props: TLynVal): TLynNode;
+var
+  initial, canStaff: TLynVal;
+  data, payee, category, amount, purpose, receiptRef, repAmount, repNote: TLynVal;
+  busy, feedback, feedbackTone, liqId, liqSpent, liqReceipt: TLynVal;
+begin
+  initial := props['initial'];
+  canStaff := LynBool(initial['actor'].GetBool('isEmployee') or initial['actor'].GetBool('isDirector'));
+
+  data := state(initial);
+  payee := state('');
+  category := state('Office Supplies');
+  amount := state('1500');
+  purpose := state('');
+  receiptRef := state('');
+  repAmount := state('5000');
+  repNote := state('');
+  busy := state(False);
+  feedback := state('');
+  feedbackTone := state('info');
+  liqId := state(0);
+  liqSpent := state('');
+  liqReceipt := state('');
+
+  Result := (
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      {LynIf(not (num(data['pettyCash']['balance']) > num(data['pettyCash']['lowThreshold'])), (
+        <div class="alert alert-warning">
+          Low Petty Cash Alert: Current balance (₱{formatMoney(data['pettyCash']['balance'])}) is at or below threshold (₱{formatMoney(data['pettyCash']['lowThreshold'])}).
+        </div>
+      ), (null))}
+
+      {LynIf(feedback <> '', (<div class={'alert alert-' + str(feedbackTone)}>{feedback}</div>), (null))}
+
+      <div class="grid grid-3">
+        <div class="stat-card">
+          <span class="stat-label">Petty Cash Balance</span>
+          <span class="stat-value">₱{formatMoney(data['pettyCash']['balance'])}</span>
+          <span class="stat-note">{Round(Min(100.0, num(data['pettyCash']['balance']) / Max(1.0, num(data['pettyCash']['fundLimit'])) * 100.0))}% of ₱{formatMoney(data['pettyCash']['fundLimit'])} revolving ceiling</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Fund Custodian</span>
+          <span class="stat-value" style="font-size:1.2rem;">{data['pettyCash']['custodianName']}</span>
+          <span class="stat-note">Low-balance threshold: ₱{formatMoney(data['pettyCash']['lowThreshold'])}</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Active Vouchers</span>
+          <span class="stat-value">{count(filter(data['pettyCash']['vouchers'], v => (not (v['status'] = 'liquidated')) and (not (v['status'] = 'rejected'))))}</span>
+          <span class="stat-note">Total vouchers recorded: {count(data['pettyCash']['vouchers'])}</span>
+        </div>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Request Petty Cash Voucher</h2>
+          </div>
+          {LynIf(not truthy(canStaff), (
+            <div class="alert alert-warning">Only Cooperative Employees or Board Directors can request petty cash vouchers.</div>
+          ), (
+            <form class="form-grid" onSubmit={procedure(e) begin
+              e.preventDefault();
+              busy := true;
+              let res := submitPettyVoucher(str(payee), str(category), num(amount), str(purpose), str(receiptRef));
+              busy := false;
+              if truthy(res['ok']) then begin
+                payee := '';
+                purpose := '';
+                receiptRef := '';
+                feedbackTone := 'success';
+                feedback := 'Petty cash voucher requested!';
+                data := res['data'];
+              end else begin
+                feedbackTone := 'danger';
+                feedback := coalesce(res['error'], 'Could not create voucher.');
+              end;
+            end}>
+              <div class="field">
+                <label for="pc-payee">Payee / Vendor</label>
+                <input id="pc-payee" value={payee} onInput={procedure(e) begin payee := e.target.value; end} required placeholder="National Book Store" />
+              </div>
+              <div class="field">
+                <label for="pc-cat">Expense Category</label>
+                <select id="pc-cat" value={category} onChange={procedure(e) begin category := e.target.value; end}>
+                  <option value="Office Supplies">Office Supplies</option>
+                  <option value="Delivery Fuel">Delivery Fuel</option>
+                  <option value="Board Meeting">Board Meeting</option>
+                  <option value="Repairs & Maintenance">Repairs & Maintenance</option>
+                  <option value="Utilities & Postage">Utilities & Postage</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pc-amt">Requested Amount (₱)</label>
+                <input id="pc-amt" type="number" min="50" step="50" value={amount} onInput={procedure(e) begin amount := e.target.value; end} required />
+              </div>
+              <div class="field">
+                <label for="pc-ref">Estimate / OR Ref</label>
+                <input id="pc-ref" value={receiptRef} onInput={procedure(e) begin receiptRef := e.target.value; end} placeholder="EST-2026-01" />
+              </div>
+              <div class="field full">
+                <label for="pc-purp">Purpose</label>
+                <input id="pc-purp" value={purpose} onInput={procedure(e) begin purpose := e.target.value; end} required placeholder="Describe operational expense..." />
+              </div>
+              <div class="field full">
+                <button class="btn btn-primary" type="submit" disabled={busy}>Submit Petty Cash Voucher</button>
+              </div>
+            </form>
+          ))}
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Replenish Revolving Fund</h2>
+          </div>
+          {LynIf(not truthy(canStaff), (
+            <div class="empty-state">Treasury / Staff authorization required.</div>
+          ), (
+            <form class="form-grid" style="margin-bottom:16px;" onSubmit={procedure(e) begin
+              e.preventDefault();
+              busy := true;
+              let res := submitReplenish(num(repAmount), str(repNote));
+              busy := false;
+              if truthy(res['ok']) then begin
+                repNote := '';
+                feedbackTone := 'success';
+                feedback := 'Petty cash fund replenished from treasury!';
+                data := res['data'];
+              end else begin
+                feedbackTone := 'danger';
+                feedback := coalesce(res['error'], 'Replenishment failed.');
+              end;
+            end}>
+              <div class="field">
+                <label for="rep-amt">Replenishment Amount (₱)</label>
+                <input id="rep-amt" type="number" min="100" step="100" value={repAmount} onInput={procedure(e) begin repAmount := e.target.value; end} required />
+              </div>
+              <div class="field">
+                <label for="rep-note">Treasury Reference</label>
+                <input id="rep-note" value={repNote} onInput={procedure(e) begin repNote := e.target.value; end} placeholder="Check # / Batch ref" />
+              </div>
+              <div class="field full">
+                <button class="btn btn-primary" type="submit" disabled={busy}>Replenish Fund</button>
+              </div>
+            </form>
+          ))}
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>By</th>
+                  <th>Note</th>
+                  <th class="num">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {map(data['pettyCash']['replenishments'], r =>
+                  <tr key={r['id']}>
+                    <td class="mono">{Copy(str(r['createdAt']), 1, 10)}</td>
+                    <td>{r['byName']}</td>
+                    <td>{r['note']}</td>
+                    <td class="num">₱{formatMoney(r['amount'])}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Petty Cash Vouchers (PCV)</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>PCV #</th>
+                <th>Payee & Purpose</th>
+                <th>Requested By</th>
+                <th class="num">Requested</th>
+                <th class="num">Actual Spent</th>
+                <th>OR Ref</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {map(data['pettyCash']['vouchers'], v =>
+                <tr key={v['id']}>
+                  <td class="mono">{v['voucherNo']}</td>
+                  <td>
+                    <strong>{v['payee']}</strong> · <span class="badge">{v['category']}</span>
+                    <div class="card-sub">{v['purpose']}</div>
+                  </td>
+                  <td>{v['requestedByName']}</td>
+                  <td class="num">₱{formatMoney(v['amount'])}</td>
+                  <td class="num">{if str(coalesce(v['actualSpent'], '')) = '' then '—' else '₱' + formatMoney(v['actualSpent'])}</td>
+                  <td class="mono">{v['receiptRef']}</td>
+                  <td><span class={if v['status'] = 'liquidated' then 'badge badge-success' else (if v['status'] = 'rejected' then 'badge badge-danger' else 'badge badge-warning')}>{v['status']}</span></td>
+                  <td>
+                    {LynIf(truthy(canStaff) and (v['status'] = 'requested'), (
+                      <div class="row-actions">
+                        <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={procedure begin
+                          busy := true;
+                          let res := submitVoucherStep(v['id'], 'approve', 0, '');
+                          busy := false;
+                          if truthy(res['ok']) then begin
+                            feedbackTone := 'success';
+                            feedback := 'Voucher updated (approve).';
+                            data := res['data'];
+                          end else begin
+                            feedbackTone := 'danger';
+                            feedback := coalesce(res['error'], 'Action failed.');
+                          end;
+                        end}>Approve</button>
+                        <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={procedure begin
+                          busy := true;
+                          let res := submitVoucherStep(v['id'], 'reject', 0, '');
+                          busy := false;
+                          if truthy(res['ok']) then begin
+                            feedbackTone := 'success';
+                            feedback := 'Voucher updated (reject).';
+                            data := res['data'];
+                          end else begin
+                            feedbackTone := 'danger';
+                            feedback := coalesce(res['error'], 'Action failed.');
+                          end;
+                        end}>Reject</button>
+                      </div>
+                    ), (LynIf(truthy(canStaff) and (v['status'] = 'approved'), (
+                      <button type="button" class="btn btn-accent btn-sm" disabled={busy} onClick={procedure begin
+                        busy := true;
+                        let res := submitVoucherStep(v['id'], 'disburse', 0, '');
+                        busy := false;
+                        if truthy(res['ok']) then begin
+                          feedbackTone := 'success';
+                          feedback := 'Voucher updated (disburse).';
+                          data := res['data'];
+                        end else begin
+                          feedbackTone := 'danger';
+                          feedback := coalesce(res['error'], 'Action failed.');
+                        end;
+                      end}>Disburse Cash</button>
+                    ), (LynIf(truthy(canStaff) and (v['status'] = 'disbursed'), (
+                      <div>
+                        {LynIf(liqId = v['id'], (
+                          <div style="display:flex; flex-direction:column; gap:6px; min-width:190px;">
+                            <input type="number" value={liqSpent} onInput={procedure(e) begin liqSpent := e.target.value; end} placeholder="Actual spent" />
+                            <input value={liqReceipt} onInput={procedure(e) begin liqReceipt := e.target.value; end} placeholder="Final OR #" />
+                            <div class="row-actions">
+                              <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={procedure begin
+                                busy := true;
+                                let res := submitVoucherStep(v['id'], 'liquidate', num(liqSpent), str(liqReceipt));
+                                busy := false;
+                                liqId := 0;
+                                if truthy(res['ok']) then begin
+                                  feedbackTone := 'success';
+                                  feedback := 'Voucher updated (liquidate).';
+                                  data := res['data'];
+                                end else begin
+                                  feedbackTone := 'danger';
+                                  feedback := coalesce(res['error'], 'Action failed.');
+                                end;
+                              end}>Confirm</button>
+                              <button type="button" class="btn btn-sm" onClick={procedure begin liqId := 0; end}>Cancel</button>
+                            </div>
+                          </div>
+                        ), (
+                          <button type="button" class="btn btn-sm" onClick={procedure begin
+                            liqId := v['id'];
+                            liqSpent := str(v['amount']);
+                            liqReceipt := str(v['receiptRef']);
+                          end}>Liquidate</button>
+                        ))}
+                      </div>
+                    ), (null))))))}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+end;

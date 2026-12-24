@@ -1,0 +1,364 @@
+// @Unit('forum_inbox')
+uses forum_format, forum_ui, forum_actions_account;
+
+// @Component
+function NotificationCenter(props: TLynVal): TLynNode;
+var
+  filters, items, filter, unread, busy: TLynVal;
+begin
+  filters := LynArr([
+    LynObj([LynStr('key'), LynStr('all'), LynStr('label'), LynStr('All')]),
+    LynObj([LynStr('key'), LynStr('unread'), LynStr('label'), LynStr('Unread')]),
+    LynObj([LynStr('key'), LynStr('replies'), LynStr('label'), LynStr('Replies')]),
+    LynObj([LynStr('key'), LynStr('mentions'), LynStr('label'), LynStr('Mentions')]),
+    LynObj([LynStr('key'), LynStr('other'), LynStr('label'), LynStr('Reactions & badges')])
+  ]);
+  items := state(props['initial']);
+  filter := state('all');
+  unread := context('unread', LynObj([LynStr('notifications'), LynInt(0), LynStr('messages'), LynInt(0)]));
+  busy := state(False);
+
+  Result := (
+    <div class="notification-center">
+      <div class="nc-bar">
+        <nav class="filters" aria-label="Filter notifications">
+          {map(filters, f =>
+            <button
+              type="button"
+              class={if filter = f['key'] then 'chip on' else 'chip'}
+              onClick={procedure begin
+                filter := f['key'];
+                busy := true;
+                items := loadNotifications(f['key'], 60);
+                busy := false;
+              end}
+            >{f['label']}</button>
+          )}
+        </nav>
+        <button
+          type="button"
+          class="btn btn-sm"
+          disabled={unread['notifications'] = 0}
+          onClick={procedure begin
+            unread := readNotifications([]);
+            items := map(items, n => merge(n, { read: true }));
+          end}
+        >Mark all read ({unread['notifications']})</button>
+      </div>
+      {(count(items) = 0) ? (
+        <div class="empty"><div class="empty-title">{busy ? 'Loading…' : 'Nothing here.'}</div></div>
+      ) : null}
+      <ol class="nc-list">
+        {map(items, n =>
+          <li class={if n['read'] then 'nc-item' else 'nc-item unread'}>
+            <span class={'notif-icon notif-' + str(n['type'])} aria-hidden="true">{n['icon']}</span>
+            {(n['actor'] <> null) ? (
+              <span class="avatar avatar-sm" style={'--h: ' + str(n['actor']['hue'])}>{n['actor']['initials']}</span>
+            ) : (
+              <span class="avatar avatar-sm system">A</span>
+            )}
+            <a
+              class="nc-main"
+              href={n['href']}
+              onClick={procedure begin
+                if not n['read'] then begin
+                  unread := readNotifications([n['id']]);
+                end;
+              end}
+            >
+              <span class="notif-text">{n['text']}</span>
+              {(n['title'] <> '') ? (<span class="notif-title">{n['title']}</span>) : null}
+            </a>
+            <span class="notif-time">{n['when']}</span>
+            {(not n['read']) ? (
+              <button
+                type="button"
+                class="link-btn"
+                aria-label="Mark read"
+                onClick={procedure begin
+                  unread := readNotifications([n['id']]);
+                  items := map(items, x => (x['id'] = n['id']) ? merge(x, { read: true }) : x);
+                end}
+              >✓</button>
+            ) : null}
+          </li>
+        )}
+      </ol>
+    </div>
+  );
+end;
+
+// @Component
+function MessageHistory(props: TLynVal): TLynNode;
+var
+  messages: TLynVal;
+  viewerId, lastReadId: Int64;
+begin
+  messages := props['messages'];
+  viewerId := props.GetInt('viewerId', 0);
+  lastReadId := props.GetInt('lastReadId', 0);
+
+  Result := (
+    <ol class="messages">
+      {map(messages, m =>
+        <li class={classes([
+          if m.GetInt('userId') = viewerId then 'msg mine' else 'msg',
+          ((m.GetInt('id') > lastReadId) and (m.GetInt('userId') <> viewerId)) ? 'new' : ''
+        ])}>
+          <span class="avatar avatar-sm" style={'--h: ' + IntToStr(m['author'].GetInt('hue'))}>{m['author']['initials']}</span>
+          <div class="msg-bubble">
+            <div class="msg-head"><strong>{m['author']['name']}</strong> <When ts={m['createdAt']} /></div>
+            <div class="msg-body md" html={m['html']}></div>
+          </div>
+        </li>
+      )}
+    </ol>
+  );
+end;
+
+// @Component
+function ChatThread(props: TLynVal): TLynNode;
+var
+  conversationId, lastId, viewerId: TLynVal;
+  messages, text, busy, error, isLive, timer: TLynVal;
+begin
+  conversationId := props['conversationId'];
+  lastId := props['lastId'];
+  viewerId := props['viewerId'];
+
+  messages := state(LynArr);
+  text := state('');
+  busy := state(False);
+  error := state('');
+  isLive := state(False);
+  timer := state(0);
+
+  Result := (
+    <div class="conversation">
+      <ol class="messages" aria-live="polite">
+        {map(messages, m =>
+          <li class={if m['userId'] = viewerId then 'msg mine' else 'msg new'}>
+            <span class="avatar avatar-sm" style={'--h: ' + str(m['author']['hue'])}>{m['author']['initials']}</span>
+            <div class="msg-bubble">
+              <div class="msg-head"><strong>{m['author']['name']}</strong> <span class="muted">{m['when']}</span></div>
+              <div class="msg-body">{m['body']}</div>
+            </div>
+          </li>
+        )}
+      </ol>
+      <form
+        class="send-box"
+        onSubmit={procedure(e) begin
+          e.preventDefault();
+          busy := true;
+          error := '';
+          try begin
+            let m := sendMessage(conversationId, text);
+            messages := push(messages, m);
+            text := '';
+          end catch(ex) begin
+            error := ex.message;
+          end;
+          busy := false;
+        end}
+      >
+        <label class="sr-only" for="msg-text">Message</label>
+        <textarea
+          id="msg-text"
+          class="input"
+          rows="3"
+          placeholder="Write a message… (Ctrl+Enter to send)"
+          value={text}
+          onInput={procedure(e) begin text := e.target.value; end}
+          onKeyDown={procedure(e) begin
+            if (e.ctrlKey or e.metaKey) and (e.key = 'Enter') then begin
+              e.preventDefault();
+              let btn := document.getElementById('msg-send');
+              if btn then begin btn.click(); end;
+            end;
+          end}
+        ></textarea>
+        {(error <> '') ? (<div class="flash flash-danger">{error}</div>) : null}
+        <div class="send-row">
+          <button
+            type="button"
+            class={if isLive then 'live-toggle on' else 'live-toggle'}
+            aria-pressed={if isLive then 'true' else 'false'}
+            onClick={procedure begin
+              isLive := not isLive;
+              clearInterval(timer);
+              if isLive then begin
+                timer := setInterval(() => begin
+                  let newest := lastId;
+                  if count(messages) > 0 then begin newest := messages[count(messages) - 1]['id']; end;
+                  let fresh := pollMessages(conversationId, newest);
+                  let mineIds := map(messages, x => x['id']);
+                  let add := filter(fresh, f => not includes(mineIds, f['id']));
+                  if count(add) > 0 then begin messages := concat(messages, add); end;
+                end, 4000);
+              end;
+            end}
+          >
+            <span class="live-dot" aria-hidden="true"></span>{if isLive then 'Live: checking every 4 s' else 'Go live'}
+          </button>
+          <button id="msg-send" type="submit" class="btn btn-primary" disabled={busy or (trimStr(text) = '')}>Send</button>
+        </div>
+      </form>
+    </div>
+  );
+end;
+
+// @Component
+function NewConversationForm(props: TLynVal): TLynNode;
+var
+  recipients, subject, body, error, busy: TLynVal;
+begin
+  recipients := state(props['to']);
+  subject := state('');
+  body := state('');
+  error := state('');
+  busy := state(False);
+
+  Result := (
+    <form
+      class="stack"
+      onSubmit={procedure(e) begin
+        e.preventDefault();
+        busy := true;
+        error := '';
+        try begin
+          let dst := newConversation(recipients, subject, body);
+          navigate(dst);
+        end catch(ex) begin
+          error := ex.message;
+          busy := false;
+        end;
+      end}
+    >
+      <label class="field">
+        To <span class="muted">(usernames, separated by commas)</span>
+        <input class="input" placeholder="tomas, priya" value={recipients} onInput={procedure(e) begin recipients := e.target.value; end} />
+      </label>
+      <label class="field">
+        Subject
+        <input class="input" maxlength="100" value={subject} onInput={procedure(e) begin subject := e.target.value; end} />
+      </label>
+      <label class="field">
+        Message
+        <textarea class="input" rows="6" value={body} onInput={procedure(e) begin body := e.target.value; end}></textarea>
+      </label>
+      {(error <> '') ? (<div class="flash flash-danger" role="alert">{error}</div>) : null}
+      <button type="submit" class="btn btn-primary" disabled={busy}>Send message</button>
+    </form>
+  );
+end;
+
+// @Component
+function ProfileForm(props: TLynVal): TLynNode;
+var
+  f, msg, tone, busy: TLynVal;
+begin
+  f := state(props['initial']);
+  msg := state('');
+  tone := state('success');
+  busy := state(False);
+
+  Result := (
+    <form
+      class="stack settings-form"
+      onSubmit={procedure(e) begin
+        e.preventDefault();
+        busy := true;
+        try begin
+          let saved := saveProfile(f['name'], f['bio'], f['location'], strToIntDef(f['hue'], 200), truthy(f['notifyMentions']), truthy(f['notifyReactions']));
+          tone := 'success';
+          msg := 'Saved. Your profile now shows “' + saved['name'] + '”.';
+        end catch(ex) begin
+          tone := 'danger';
+          msg := ex.message;
+        end;
+        busy := false;
+      end}
+    >
+      <div class="avatar-preview">
+        <span class="avatar avatar-xl" style={'--h: ' + str(f['hue'])}>{f['initials']}</span>
+        <label class="field grow">
+          Avatar color
+          <input type="range" min="0" max="359" value={str(f['hue'])} onInput={procedure(e) begin f := merge(f, { hue: strToIntDef(e.target.value, 200) }); end} />
+        </label>
+      </div>
+      <label class="field">
+        Display name
+        <input class="input" maxlength="40" value={f['name']} onInput={procedure(e) begin f := merge(f, { name: e.target.value }); end} />
+      </label>
+      <label class="field">
+        Location
+        <input class="input" maxlength="60" value={f['location']} onInput={procedure(e) begin f := merge(f, { location: e.target.value }); end} />
+      </label>
+      <label class="field">
+        Bio <span class="muted">({count(f['bio'])} / 600)</span>
+        <textarea class="input" rows="4" value={f['bio']} onInput={procedure(e) begin f := merge(f, { bio: e.target.value }); end}></textarea>
+      </label>
+      <fieldset class="field">
+        <legend>Notify me about</legend>
+        <label class="check">
+          <input type="checkbox" checked={truthy(f['notifyMentions'])} onChange={procedure(e) begin f := merge(f, { notifyMentions: e.target.checked }); end} />
+          @mentions
+        </label>
+        <label class="check">
+          <input type="checkbox" checked={truthy(f['notifyReactions'])} onChange={procedure(e) begin f := merge(f, { notifyReactions: e.target.checked }); end} />
+          Reactions to my posts
+        </label>
+      </fieldset>
+      {(msg <> '') ? (<div class={'flash flash-' + str(tone)} role="status">{msg}</div>) : null}
+      <button type="submit" class="btn btn-primary" disabled={busy or (count(f['bio']) > 600)}>Save profile</button>
+    </form>
+  );
+end;
+
+// @Component
+function PasswordForm(props: TLynVal): TLynNode;
+var
+  currentPwd, nextPwd, confirmPwd, msg, tone: TLynVal;
+begin
+  currentPwd := state('');
+  nextPwd := state('');
+  confirmPwd := state('');
+  msg := state('');
+  tone := state('success');
+
+  Result := (
+    <form
+      class="stack settings-form"
+      onSubmit={procedure(e) begin
+        e.preventDefault();
+        try begin
+          msg := savePassword(currentPwd, nextPwd, confirmPwd);
+          tone := 'success';
+          currentPwd := '';
+          nextPwd := '';
+          confirmPwd := '';
+        end catch(ex) begin
+          tone := 'danger';
+          msg := ex.message;
+        end;
+      end}
+    >
+      <label class="field">
+        Current password
+        <input class="input" type="password" autocomplete="current-password" value={currentPwd} onInput={procedure(e) begin currentPwd := e.target.value; end} />
+      </label>
+      <label class="field">
+        New password
+        <input class="input" type="password" autocomplete="new-password" value={nextPwd} onInput={procedure(e) begin nextPwd := e.target.value; end} />
+      </label>
+      <label class="field">
+        Confirm
+        <input class="input" type="password" autocomplete="new-password" value={confirmPwd} onInput={procedure(e) begin confirmPwd := e.target.value; end} />
+        {((confirmPwd <> '') and (confirmPwd <> nextPwd)) ? (<span class="hint warn">Doesn’t match</span>) : null}
+      </label>
+      {(msg <> '') ? (<div class={'flash flash-' + str(tone)} role="status">{msg}</div>) : null}
+      <button type="submit" class="btn" disabled={(currentPwd = '') or (not (count(nextPwd) >= 8)) or (nextPwd <> confirmPwd)}>Change password</button>
+    </form>
+  );
+end;

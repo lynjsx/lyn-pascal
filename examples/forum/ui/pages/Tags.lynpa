@@ -1,0 +1,122 @@
+uses forum_format, forum_data, forum_auth, forum_ui, forum_sidebar, forum_comp_thread;
+
+// @Page('/tags')
+function Tags(props: TLynVal): TLynNode;
+var
+  sort: AnsiString;
+  tagsArr, tmp, tabs, outTags, t: TLynVal;
+  i, j: SizeInt;
+  maxCnt, pct: Int64;
+begin
+  sort := props.GetStr('sort', 'popular');
+  tagsArr := AllTags(CurrentUser);
+
+  if sort = 'name' then
+  begin
+    for i := 0 to tagsArr.Len - 2 do
+      for j := i + 1 to tagsArr.Len - 1 do
+        if tagsArr.At[j].GetStr('name') < tagsArr.At[i].GetStr('name') then
+        begin
+          tmp := tagsArr.At[i]; tagsArr.At[i] := tagsArr.At[j]; tagsArr.At[j] := tmp;
+        end;
+  end
+  else if sort = 'trending' then
+  begin
+    for i := 0 to tagsArr.Len - 2 do
+      for j := i + 1 to tagsArr.Len - 1 do
+        if tagsArr.At[j].GetInt('recent') > tagsArr.At[i].GetInt('recent') then
+        begin
+          tmp := tagsArr.At[i]; tagsArr.At[i] := tagsArr.At[j]; tagsArr.At[j] := tmp;
+        end;
+  end;
+
+  maxCnt := 1;
+  for i := 0 to tagsArr.Len - 1 do
+    if tagsArr.At[i].GetInt('count') > maxCnt then maxCnt := tagsArr.At[i].GetInt('count');
+
+  outTags := LynArr;
+  for i := 0 to tagsArr.Len - 1 do
+  begin
+    t := tagsArr.At[i].Clone;
+    pct := Round(30.0 + 70.0 * t.GetInt('count') / maxCnt);
+    t['style'] := LynStr('--w: ' + IntToStr(pct) + '%');
+    t['href'] := LynStr('/tag/' + LynUrlEncode(t.GetStr('name')));
+    outTags.Push(t);
+  end;
+
+  tabs := LynArr([
+    LynObj([LynStr('key'), LynStr('popular'), LynStr('label'), LynStr('Popular')]),
+    LynObj([LynStr('key'), LynStr('trending'), LynStr('label'), LynStr('Trending')]),
+    LynObj([LynStr('key'), LynStr('name'), LynStr('label'), LynStr('A–Z')])
+  ]);
+
+  LynPageTitle('Tags · Agora');
+  Result := (
+    <div class="content-wide">
+      <div class="page-head">
+        <h1>Tags</h1>
+        <nav class="tabs small">
+          {map(tabs, s =>
+            <a class={if sort = s.GetStr('key') then 'tab on' else 'tab'} href={'/tags?sort=' + s.GetStr('key')}>{s['label']}</a>
+          )}
+        </nav>
+      </div>
+      <div class="tag-grid">
+        {map(outTags, tg =>
+          <a class="tag-card" href={tg['href']} style={tg['style']}>
+            <span class="tag">#{tg['name']}</span>
+            <span class="muted small">{tg['description']}</span>
+            <span class="tag-card-meter"></span>
+            <span class="small">{tg['count']} threads · {tg['recent']} this fortnight</span>
+          </a>
+        )}
+      </div>
+    </div>
+  );
+end;
+
+// @Page('/tag/:name')
+function TagPage(props: TLynVal): TLynNode;
+var
+  viewer, tagRow, feed: TLynVal;
+  name, sort, filter, desc, base: AnsiString;
+  page: Integer;
+begin
+  viewer := CurrentUser;
+  name := props.GetStr('name', '');
+  tagRow := DbOne('SELECT description FROM tags WHERE name = ?', [LynStr(name)]);
+  if tagRow.IsNull then LynPageNotFound;
+  desc := tagRow.GetStr('description');
+
+  sort := props.GetStr('sort', 'hot');
+  filter := props.GetStr('filter', '');
+  page := Integer(props.GetInt('page', 1));
+  if page < 1 then page := 1;
+
+  feed := ThreadFeed(viewer, LynObj([
+    LynStr('tag'), LynStr(name),
+    LynStr('sort'), LynStr(sort),
+    LynStr('filter'), LynStr(filter),
+    LynStr('page'), LynInt(page),
+    LynStr('pinFirst'), LynBool(False)
+  ]));
+
+  base := '/tag/' + LynUrlEncode(name);
+  LynPageTitle('#' + name + ' · Agora');
+  Result := (
+    <div class="with-sidebar">
+      <div class="content">
+        <div class="page-head">
+          <h1><span class="tag tag-lg">#{name}</span></h1>
+          <span class="muted">
+            {(desc <> '') ? (desc + ' · ') : ''}{feed['total']} threads · <a href={'/search?q=tag:' + LynUrlEncode(name)}>search within</a>
+          </span>
+        </div>
+        <FeedTabs base={base} sort={sort} filter={filter} signedIn={not viewer.IsNull} />
+        <ThreadList threads={feed['threads']} />
+        <Pagination page={page} pages={feed['pages']} base={base + '?sort=' + sort} />
+      </div>
+      <ForumSidebar viewer={viewer} />
+    </div>
+  );
+end;

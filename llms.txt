@@ -1,0 +1,36 @@
+# Lyn Pascal (.lynpa)
+
+> The Free Pascal port of Lyn: components with markup and state in Object Pascal, drawn on the server, live in the browser. Version 0.1.0, incubating: early, not security-reviewed, may change.
+
+## Files and commands
+- `ui/**/*.lynpa` or `.lpas` (the same), pages in `ui/pages`, settings in `lyn.json`, start-up code in `app/boot.pas` (`procedure BootstrapInit`), SQL in `database/migrations`
+- `lynpa new|dev|serve|check|build|list|compile|make:migration|make:model|make:crud|ui:list|ui:add|ui:install|migrate|migrate:rollback|migrate:status|queue:work|schedule:run|schedule:work|lsp`
+
+## Notes above a function (one per line, `// @...`)
+- `@Page('/jobs/:id::int')`, `@Layout`, `@NotFound`, `@Component`: `function Name(props: TLynVal): TLynNode;`
+- `@Route('GET', '/api/items')`: `function Name(const Req: TLynRequest): TLynResponse;`
+- `@Rpc`: callable from handlers. Needs one of `@Public`, `@Auth`, `@Auth('role')`, `@Permission('key', 'Label', 'Group')`, or it is not compiled
+- `@RateLimit(10, 60)` (calls, seconds), `@Middleware('name')`, `@Schedule('*/5 * * * *')`, `@Admin(group='Shop', type='table', title='Orders')`, `@Service('billing')`
+- `// @Unit('shop_ui')` at the top of a file gives it a name; other files write `uses shop_ui;` to use its components
+
+## Rules that are easy to get wrong
+- Functions and their `end;` start in column 1. Names ignore case: a page `Orders` cannot have a variable `orders`
+- Only `state()`, `context()`, `live()` and `call()` are reactive, and values computed from them. Assigning to anything else in a handler is an error
+- Markup stands in `Result := ( ... );`. Values: `{x}`; conditions: `{if a then <b/> else null}`; lists: `{map(items, x => <li key={x['id']}>{x['name']}</li>)}`
+- Handlers: `onClick={procedure begin n := n + 1; end}`, `onInput={procedure(e) begin text := e.target.value; end}`
+- Lists are replaced, not changed: `items := push(items, x)`. In a handler `let x := ...` declares a variable
+- `if` as a value exists only in markup and handlers; use `IfThen` or `LynIfVal` elsewhere
+- A handler waits for a server function by itself; browser promises need `await`
+- Strings start at 1 (`copy`, `pos`), lists at 0
+- After signing in or out: `navigate('/', { reload: true })`
+
+## Values
+- `TLynVal`: `v['key']`, `v.GetStr('key')`, `v.GetInt('key')`, `v.AsStr`, `v.AsInt`, `v.Len`, `v.IsNull`; `LynObj(['name', 'Ada', 'age', 36])`, `LynArr([1, 2])`, `LynNull`
+- Database: `DbTable('t').Where('id', id).First|Get|Insert|Update|Delete|Count|Paginate`, `DbQuery(sql, [values])`, `DbOne`, `DbScalar`, `DbExec`
+- Sign-in: `LynAuthLogin`, `LynAuthLogout`, `LynAuthUser`, `LynAuthId`, `LynHashPassword`, `LynVerifyPassword`, `is_allowed`, `LynAuthorize`, `LynOAuthStart`, `LynOAuthFinish`, `LynOAuthId`, `LynOAuthEmail`
+- Input: `LynValidate(data, LynObj(['email', 'required|email|max:120']))`, `LynThrow(422, 'text')`
+- Answers of routes: `LynResJson`, `LynResText`, `LynResMake`, `LynResRedirect`, `LynResFile`
+- More: `LynLivePublish`, `LynCachePut`, `LynCacheGet`, `LynQueueDispatch`, `LynMailSend`, `LynStoragePut`, `LynFetch`
+
+## Guides
+- docs/README.md lists them; docs/limits.md says what is missing; docs/security.md what an app has to do itself

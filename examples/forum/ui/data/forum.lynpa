@@ -1,0 +1,2306 @@
+// @Unit('forum_data')
+uses forum_format, forum_markdown, forum_users_notify, forum_search;
+
+const
+  POSTS_PER_PAGE = 15;
+  THREADS_PER_PAGE = 20;
+  EDIT_GRACE_SECONDS = 300;
+  MIN_POST_LENGTH = 8;
+  MAX_POST_LENGTH = 20000;
+
+{ --- Categories ------------------------------------------------------------------ }
+
+function CanSeeCategory(const User, Cat: TLynVal): Boolean;
+begin
+  Result := (Cat.GetInt('staff_only', 0) = 0) or IsStaff(User);
+end;
+
+function VisibleCategoryIds(const User: TLynVal): TLynVal;
+var
+  Rows: TLynVal;
+  I: SizeInt;
+begin
+  if IsStaff(User) then Rows := DbQuery('SELECT id FROM categories')
+  else Rows := DbQuery('SELECT id FROM categories WHERE staff_only = 0');
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+    Result.Push(LynInt(Rows.At[I].GetInt('id')));
+end;
+
+function CategoryView(const C: TLynVal): TLynVal;
+begin
+  Result := LynObj([
+    LynStr('id'), LynInt(C.GetInt('id')),
+    LynStr('parentId'), C['parent_id'],
+    LynStr('slug'), LynStr(C.GetStr('slug')),
+    LynStr('name'), LynStr(C.GetStr('name')),
+    LynStr('description'), LynStr(C.GetStr('description')),
+    LynStr('color'), LynStr(C.GetStr('color')),
+    LynStr('minTrust'), LynInt(C.GetInt('min_trust_to_post')),
+    LynStr('staffOnly'), LynBool(C.GetInt('staff_only') = 1),
+    LynStr('qa'), LynBool(C.GetInt('qa') = 1),
+    LynStr('threadCount'), LynInt(C.GetInt('thread_count')),
+    LynStr('postCount'), LynInt(C.GetInt('post_count'))
+  ]);
+end;
+
+function CategoryTree(const User: TLynVal): TLynVal;
+var
+  AllRows, LatestRows, LatestMap, Views, ById, V, Ch, Children, P: TLynVal;
+  I, J: SizeInt;
+  CidKey, PidKey: AnsiString;
+begin
+  AllRows := DbQuery('SELECT * FROM categories ORDER BY position, name');
+  LatestRows := DbQuery(
+    'SELECT t.id, t.title, t.category_id, t.last_post_at, u.username, u.display_name, u.hue ' +
+    'FROM threads t JOIN users u ON u.id = t.last_post_user_id ' +
+    'WHERE t.deleted_at IS NULL AND t.id IN (SELECT (SELECT id FROM threads WHERE category_id = c.id AND deleted_at IS NULL ORDER BY last_post_at DESC LIMIT 1) FROM categories c)'
+  );
+  LatestMap := LynObj;
+  for I := 0 to LatestRows.Len - 1 do
+  begin
+    P := LatestRows.At[I];
+    LatestMap[IntToStr(P.GetInt('category_id'))] := LynObj([
+      LynStr('id'), LynInt(P.GetInt('id')),
+      LynStr('title'), LynStr(P.GetStr('title')),
+      LynStr('at'), LynInt(P.GetInt('last_post_at')),
+      LynStr('user'), UserRef(P.GetStr('username'), P.GetStr('display_name'), P.GetInt('hue'))
+    ]);
+  end;
+
+  Views := LynArr;
+  ById := LynObj;
+  for I := 0 to AllRows.Len - 1 do
+  begin
+    if not CanSeeCategory(User, AllRows.At[I]) then Continue;
+    V := CategoryView(AllRows.At[I]);
+    CidKey := IntToStr(V.GetInt('id'));
+    if LatestMap.Has(CidKey) then V['latest'] := LatestMap[CidKey] else V['latest'] := LynNull;
+    V['children'] := LynArr;
+    Views.Push(V);
+    ById[CidKey] := V;
+  end;
+
+  for I := 0 to Views.Len - 1 do
+  begin
+    V := Views.At[I];
+    if not V['parentId'].IsNull then
+    begin
+      PidKey := IntToStr(V.GetInt('parentId'));
+      if ById.Has(PidKey) then
+      begin
+        P := ById[PidKey];
+        Children := P['children'];
+        Children.Push(V);
+        P['children'] := Children;
+        ById[PidKey] := P;
+      end;
+    end;
+  end;
+
+  Result := LynArr;
+  for I := 0 to Views.Len - 1 do
+  begin
+    CidKey := IntToStr(Views.At[I].GetInt('id'));
+    V := ById[CidKey];
+    if V['parentId'].IsNull then
+    begin
+      Children := V['children'];
+      for J := 0 to Children.Len - 1 do
+      begin
+        Ch := Children.At[J];
+        V['threadCount'] := LynInt(V.GetInt('threadCount') + Ch.GetInt('threadCount'));
+        V['postCount'] := LynInt(V.GetInt('postCount') + Ch.GetInt('postCount'));
+        if (not Ch['latest'].IsNull) and (V['latest'].IsNull or (Ch['latest'].GetInt('at') > V['latest'].GetInt('at'))) then
+          V['latest'] := Ch['latest'];
+      end;
+      Result.Push(V);
+    end;
+  end;
+end;
+
+function CategoryBySlug(const Slug: AnsiString): TLynVal;
+var
+  C: TLynVal;
+begin
+  C := DbOne('SELECT * FROM categories WHERE slug = ?', [LynStr(Slug)]);
+  if C.IsNull then Exit(LynNull);
+  Result := CategoryView(C);
+end;
+
+function PostableCategories(const User: TLynVal): TLynVal;
+var
+  Tree, Parent, Ch, Children: TLynVal;
+  I, J: SizeInt;
+  Trust: Int64;
+begin
+  Trust := User.GetInt('trust_level', 0);
+  Tree := CategoryTree(User);
+  Result := LynArr;
+  for I := 0 to Tree.Len - 1 do
+  begin
+    Parent := Tree.At[I];
+    Result.Push(LynObj([
+      LynStr('id'), LynInt(Parent.GetInt('id')),
+      LynStr('label'), LynStr(Parent.GetStr('name')),
+      LynStr('allowed'), LynBool(Trust >= Parent.GetInt('minTrust')),
+      LynStr('minTrust'), LynInt(Parent.GetInt('minTrust')),
+      LynStr('qa'), LynBool(Parent.GetBool('qa')),
+      LynStr('color'), LynStr(Parent.GetStr('color'))
+    ]));
+    Children := Parent['children'];
+    for J := 0 to Children.Len - 1 do
+    begin
+      Ch := Children.At[J];
+      Result.Push(LynObj([
+        LynStr('id'), LynInt(Ch.GetInt('id')),
+        LynStr('label'), LynStr(Parent.GetStr('name') + ' › ' + Ch.GetStr('name')),
+        LynStr('allowed'), LynBool(Trust >= Ch.GetInt('minTrust')),
+        LynStr('minTrust'), LynInt(Ch.GetInt('minTrust')),
+        LynStr('qa'), LynBool(Ch.GetBool('qa')),
+        LynStr('color'), LynStr(Ch.GetStr('color'))
+      ]));
+    end;
+  end;
+end;
+
+{ --- Rate Limits, Spam, Moderation Helpers -------------------------------------- }
+
+function PostInterval(Trust: Integer): Integer;
+begin
+  case Trust of
+    0: Result := 30;
+    1: Result := 10;
+    2: Result := 5;
+    3: Result := 2;
+  else
+    Result := 0;
+  end;
+end;
+
+function DailyThreadLimit(Trust: Integer): Integer;
+begin
+  case Trust of
+    0: Result := 3;
+    1: Result := 10;
+    2: Result := 30;
+    3: Result := 100;
+  else
+    Result := 1000;
+  end;
+end;
+
+function FlagWeight(const User: TLynVal): Integer;
+var
+  T: Integer;
+begin
+  if IsStaff(User) then Exit(3);
+  T := Integer(User.GetInt('trust_level', 0));
+  if T >= 3 then Exit(3);
+  if T = 2 then Exit(2);
+  Result := 1;
+end;
+
+procedure ModLog(ActorId: Int64; const Action, TargetType: AnsiString; TargetId: Int64; const Detail: AnsiString = ''; AtTs: Int64 = 0);
+var
+  At: Int64;
+  AV: TLynVal;
+begin
+  if AtTs > 0 then At := AtTs else At := UnixNow;
+  if ActorId > 0 then AV := LynInt(ActorId) else AV := LynNull;
+  DbExec(
+    'INSERT INTO mod_log (actor_id, action, target_type, target_id, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [AV, LynStr(Action), LynStr(TargetType), LynInt(TargetId), LynStr(Detail), LynInt(At)]
+  );
+end;
+
+procedure RequireStaff(const User: TLynVal);
+begin
+  if not IsStaff(User) then
+    ForumFail('Moderators only.', 403);
+end;
+
+function IsShouting(const S: AnsiString): Boolean;
+var
+  I, Letters, Uppers: SizeInt;
+begin
+  Letters := 0;
+  Uppers := 0;
+  for I := 1 to Length(S) do
+  begin
+    if S[I] in ['A'..'Z'] then begin Inc(Letters); Inc(Uppers); end
+    else if S[I] in ['a'..'z'] then Inc(Letters);
+  end;
+  Result := (Letters > 40) and (Uppers = Letters);
+end;
+
+procedure AssertBodyOk(const User: TLynVal; const RawBody: AnsiString);
+var
+  TrimB: AnsiString;
+  Refs: TLynVal;
+  Trust: Integer;
+begin
+  TrimB := Trim(RawBody);
+  if Length(TrimB) < MIN_POST_LENGTH then
+    ForumFail('Posts need at least ' + IntToStr(MIN_POST_LENGTH) + ' characters.');
+  if Length(TrimB) > MAX_POST_LENGTH then
+    ForumFail('Posts are at most ' + IntToStr(MAX_POST_LENGTH) + ' characters.');
+  Refs := AnalyzeMarkdown(TrimB);
+  Trust := Integer(User.GetInt('trust_level', 0));
+  if (Trust = 0) and (Refs.GetInt('links') > 2) then
+    ForumFail('New members can include up to 2 links per post.');
+  if Refs['mentions'].Len > 10 then
+    ForumFail('Mention at most 10 people per post.');
+  if IsShouting(TrimB) then
+    ForumFail('Please don''t write in all caps.');
+  if not DbOne('SELECT 1 AS x FROM posts WHERE user_id = ? AND body = ? AND created_at >= ? AND deleted_at IS NULL',
+    [LynInt(User.GetInt('id')), LynStr(TrimB), LynInt(UnixNow - 600)]).IsNull then
+    ForumFail('You posted exactly this a few minutes ago.');
+end;
+
+procedure AssertCanPost(const User: TLynVal; const Kind, Body: AnsiString; const Cat: TLynVal);
+var
+  Trust: Integer;
+  LastAt, WaitSec, TodayCnt: Int64;
+  ReasonStr: AnsiString;
+begin
+  if IsSuspended(User) then
+  begin
+    ReasonStr := User.GetStr('suspend_reason');
+    if ReasonStr <> '' then ReasonStr := ': ' + ReasonStr else ReasonStr := '.';
+    ForumFail('Your account is suspended until ' + FormatUtcShort(User.GetInt('suspended_until')) + ReasonStr, 403);
+  end;
+  Trust := Integer(User.GetInt('trust_level', 0));
+  if (Cat.GetInt('staff_only') = 1) and (not IsStaff(User)) then
+    ForumFail('Only staff can post in ' + Cat.GetStr('name') + '.', 403);
+  if (Kind = 'thread') and (Trust < Cat.GetInt('min_trust_to_post')) then
+    ForumFail(Cat.GetStr('name') + ' needs trust level ' + IntToStr(Cat.GetInt('min_trust_to_post')) + ' to start threads. You are at ' + IntToStr(Trust) + '.', 403);
+
+  LastAt := DbScalar('SELECT COALESCE(MAX(created_at), 0) FROM posts WHERE user_id = ?', [LynInt(User.GetInt('id'))]).AsInt(0);
+  WaitSec := PostInterval(Trust) - (UnixNow - LastAt);
+  if WaitSec > 0 then
+    ForumFail('You''re posting quickly. Please wait ' + IntToStr(WaitSec) + ' s.', 429);
+
+  if Kind = 'thread' then
+  begin
+    TodayCnt := DbScalar('SELECT COUNT(*) FROM threads WHERE user_id = ? AND created_at >= ?',
+      [LynInt(User.GetInt('id')), LynInt(UnixNow - 86400)]).AsInt(0);
+    if TodayCnt >= DailyThreadLimit(Trust) then
+      ForumFail('You''ve started ' + IntToStr(TodayCnt) + ' threads today, the limit at your trust level. Try again tomorrow.', 429);
+  end;
+  AssertBodyOk(User, Body);
+end;
+
+function ScreenPost(PostId: Int64): Boolean;
+const
+  WATCHED: array[0..5] of AnsiString = ('viagra', 'casino', 'crypto giveaway', 'free followers', 'payday loan', 'airdrop');
+var
+  P: TLynVal;
+  LowB: AnsiString;
+  I: Integer;
+begin
+  Result := False;
+  P := DbOne('SELECT body FROM posts WHERE id = ?', [LynInt(PostId)]);
+  if P.IsNull then Exit;
+  LowB := LowerCase(P.GetStr('body'));
+  for I := 0 to High(WATCHED) do
+    if Pos(WATCHED[I], LowB) > 0 then
+    begin
+      DbExec(
+        'INSERT INTO reports (post_id, reporter_id, reason, detail, created_at) VALUES (?, NULL, ''spam'', ?, ?)',
+        [LynInt(PostId), LynStr('Automatic: contains the watched word "' + WATCHED[I] + '"'), LynInt(UnixNow)]
+      );
+      DbExec('UPDATE posts SET hidden_reason = ''Held for review'' WHERE id = ?', [LynInt(PostId)]);
+      IndexPost(PostId);
+      Exit(True);
+    end;
+end;
+
+{ --- Core Thread & Post Helpers -------------------------------------------------- }
+
+function ThreadRow(Id: Int64): TLynVal;
+begin
+  Result := DbOne('SELECT * FROM threads WHERE id = ?', [LynInt(Id)]);
+end;
+
+procedure RefreshLastPost(ThreadId: Int64);
+var
+  Last: TLynVal;
+begin
+  Last := DbOne('SELECT id, user_id, created_at FROM posts WHERE thread_id = ? AND deleted_at IS NULL ORDER BY number DESC LIMIT 1', [LynInt(ThreadId)]);
+  if not Last.IsNull then
+    DbExec('UPDATE threads SET last_post_id = ?, last_post_user_id = ?, last_post_at = ? WHERE id = ?',
+      [LynInt(Last.GetInt('id')), LynInt(Last.GetInt('user_id')), LynInt(Last.GetInt('created_at')), LynInt(ThreadId)]);
+end;
+
+procedure RecomputeHot(ThreadId: Int64);
+var
+  T: TLynVal;
+  Score, Replies, Views, CreatedAt, LastPostAt: Int64;
+  Engagement, Age, Hot: Double;
+begin
+  T := ThreadRow(ThreadId);
+  if T.IsNull then Exit;
+  Score := T.GetInt('score');
+  Replies := T.GetInt('reply_count');
+  Views := T.GetInt('view_count');
+  CreatedAt := T.GetInt('created_at');
+  LastPostAt := T.GetInt('last_post_at');
+  if Score > 0 then Engagement := Score * 3.0 else Engagement := 0.0;
+  Engagement := Engagement + Replies * 2.0 + Views / 25.0;
+  Age := 0.4 * CreatedAt + 0.6 * LastPostAt;
+  Hot := Log10(Max(1.0, 1.0 + Engagement)) + (Age - 1700000000.0) / 45000.0;
+  if Score < 0 then Hot := Hot - 1.0;
+  DbExec('UPDATE threads SET hot = ? WHERE id = ?', [LynFloat(Hot), LynInt(ThreadId)]);
+end;
+
+function NormalizeTags(const RawTags: TLynVal): TLynVal;
+var
+  I, J: SizeInt;
+  Raw, Clean: AnsiString;
+  Seen: TStringList;
+begin
+  Result := LynArr;
+  if RawTags.Kind <> lvArr then Exit;
+  Seen := TStringList.Create;
+  try
+    for I := 0 to RawTags.Len - 1 do
+    begin
+      Raw := LowerCase(Trim(RawTags.At[I].AsStr));
+      Clean := '';
+      for J := 1 to Length(Raw) do
+      begin
+        if Raw[J] in ['a'..'z', '0'..'9', '+', '#', '.', '-'] then Clean := Clean + Raw[J]
+        else if (Clean <> '') and (Clean[Length(Clean)] <> '-') then Clean := Clean + '-';
+      end;
+      Clean := TrimSet(Clean, ['-']);
+      if (Clean <> '') and (Length(Clean) <= 24) and (Seen.IndexOf(Clean) < 0) then
+      begin
+        Seen.Add(Clean);
+        Result.Push(LynStr(Clean));
+      end;
+    end;
+    if Result.Len > 5 then ForumFail('Use at most 5 tags.');
+  finally
+    Seen.Free;
+  end;
+end;
+
+procedure SetThreadTags(ThreadId: Int64; const Tags: TLynVal);
+var
+  I: SizeInt;
+  TagName: AnsiString;
+begin
+  DbExec('DELETE FROM thread_tags WHERE thread_id = ?', [LynInt(ThreadId)]);
+  if Tags.Kind <> lvArr then Exit;
+  for I := 0 to Tags.Len - 1 do
+  begin
+    TagName := Tags.At[I].AsStr;
+    DbExec('INSERT OR IGNORE INTO tags (name) VALUES (?)', [LynStr(TagName)]);
+    DbExec('INSERT OR IGNORE INTO thread_tags (thread_id, tag_id) SELECT ?, id FROM tags WHERE name = ?',
+      [LynInt(ThreadId), LynStr(TagName)]);
+  end;
+end;
+
+procedure CreatePoll(ThreadId: Int64; const Poll: TLynVal; AtTs: Int64);
+var
+  Q, Opt: AnsiString;
+  RawOpts, Opts: TLynVal;
+  Seen: TStringList;
+  I: SizeInt;
+  Days, PollId: Int64;
+  ClosesVal: TLynVal;
+begin
+  Q := Trim(Poll.GetStr('question'));
+  if (Q = '') or (Length(Q) > 200) then
+    ForumFail('A poll needs a question (up to 200 characters).');
+  RawOpts := Poll['options'];
+  Opts := LynArr;
+  Seen := TStringList.Create;
+  try
+    if RawOpts.Kind = lvArr then
+      for I := 0 to RawOpts.Len - 1 do
+      begin
+        Opt := Trim(RawOpts.At[I].AsStr);
+        if Opt = '' then Continue;
+        if Seen.IndexOf(LowerCase(Opt)) >= 0 then
+          ForumFail('Poll options must be different from each other.');
+        Seen.Add(LowerCase(Opt));
+        Opts.Push(LynStr(Copy(Opt, 1, 100)));
+      end;
+    if (Opts.Len < 2) or (Opts.Len > 10) then
+      ForumFail('A poll needs 2 to 10 options.');
+
+    Days := Poll.GetInt('days', 0);
+    if Days > 0 then ClosesVal := LynInt(AtTs + Days * 86400) else ClosesVal := LynNull;
+    PollId := DbInsert(
+      'INSERT INTO polls (thread_id, question, multiple, closes_at) VALUES (?, ?, ?, ?)',
+      [LynInt(ThreadId), LynStr(Q), LynInt(Ord(Poll.GetBool('multiple', False))), ClosesVal]
+    );
+    for I := 0 to Opts.Len - 1 do
+      DbExec('INSERT INTO poll_options (poll_id, label, position) VALUES (?, ?, ?)',
+        [LynInt(PollId), Opts.At[I], LynInt(I)]);
+  finally
+    Seen.Free;
+  end;
+end;
+
+function InsertPostRow(const User: TLynVal; ThreadId: Int64; Num: Int64; const Body: AnsiString; ReplyToId, AtTs: Int64): Int64;
+var
+  RVal: TLynVal;
+begin
+  if ReplyToId > 0 then RVal := LynInt(ReplyToId) else RVal := LynNull;
+  Result := DbInsert(
+    'INSERT INTO posts (thread_id, user_id, reply_to_id, number, body, html, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [LynInt(ThreadId), LynInt(User.GetInt('id')), RVal, LynInt(Num), LynStr(Body), LynStr(RenderMarkdown(Body)), LynInt(AtTs)]
+  );
+end;
+
+function CreateThread(const User: TLynVal; CategoryId: Int64; const RawTitle, Body: AnsiString; const RawTags: TLynVal; const Poll: TLynVal; AtTs: Int64 = 0): TLynVal;
+var
+  Title: AnsiString;
+  Cat, Tags, ThreadObj, PostObj: TLynVal;
+  Seeding: Boolean;
+  At, ThreadId, PostId: Int64;
+begin
+  Title := Trim(RawTitle);
+  Cat := DbOne('SELECT * FROM categories WHERE id = ?', [LynInt(CategoryId)]);
+  if Cat.IsNull then ForumFail('Pick a category.');
+  Tags := NormalizeTags(RawTags);
+  Seeding := AtTs > 0;
+  if not Seeding then AssertCanPost(User, 'thread', Body, Cat);
+  if (Length(Title) < 10) or (Length(Title) > 120) then
+    ForumFail('Titles are 10 to 120 characters.');
+  if (not Seeding) and (not Poll.IsNull) and (User.GetInt('trust_level') < 1) then
+    ForumFail('Polls unlock at trust level 1 (after 3 posts).');
+
+  if AtTs > 0 then At := AtTs else At := UnixNow;
+  LynDbInstance.BeginTx;
+  try
+    ThreadId := DbInsert(
+      'INSERT INTO threads (category_id, user_id, title, created_at, last_post_at, last_post_user_id) VALUES (?, ?, ?, ?, ?, ?)',
+      [LynInt(Cat.GetInt('id')), LynInt(User.GetInt('id')), LynStr(Title), LynInt(At), LynInt(At), LynInt(User.GetInt('id'))]
+    );
+    PostId := InsertPostRow(User, ThreadId, 1, Body, 0, At);
+    DbExec('UPDATE threads SET first_post_id = ?, last_post_id = ? WHERE id = ?', [LynInt(PostId), LynInt(PostId), LynInt(ThreadId)]);
+    SetThreadTags(ThreadId, Tags);
+    if not Poll.IsNull then CreatePoll(ThreadId, Poll, At);
+    DbExec('UPDATE categories SET thread_count = thread_count + 1, post_count = post_count + 1 WHERE id = ?', [LynInt(Cat.GetInt('id'))]);
+    DbExec('UPDATE users SET thread_count = thread_count + 1, post_count = post_count + 1 WHERE id = ?', [LynInt(User.GetInt('id'))]);
+    DbExec('INSERT OR REPLACE INTO subscriptions (user_id, thread_id, level) VALUES (?, ?, ''watching'')', [LynInt(User.GetInt('id')), LynInt(ThreadId)]);
+    DbExec('INSERT OR REPLACE INTO thread_reads (user_id, thread_id, last_number) VALUES (?, ?, 1)', [LynInt(User.GetInt('id')), LynInt(ThreadId)]);
+    IndexPost(PostId);
+    ThreadObj := ThreadRow(ThreadId);
+    PostObj := DbOne('SELECT * FROM posts WHERE id = ?', [LynInt(PostId)]);
+    NotifyNewPost(PostObj, ThreadObj, AnalyzeMarkdown(Body), At);
+    RecomputeHot(ThreadId);
+    SettleUser(User.GetInt('id'));
+    LynDbInstance.CommitTx;
+    Result := LynObj([LynStr('threadId'), LynInt(ThreadId), LynStr('postId'), LynInt(PostId)]);
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+end;
+
+function CreatePost(const User: TLynVal; ThreadId: Int64; const Body: AnsiString; ReplyToId: Int64 = 0; AtTs: Int64 = 0): TLynVal;
+var
+  Thread, Cat, PostObj: TLynVal;
+  Seeding: Boolean;
+  At, Num, PostId, EffReplyTo, PageNum: Int64;
+begin
+  Thread := ThreadRow(ThreadId);
+  if Thread.IsNull then ForumFail('That thread no longer exists.', 404);
+  Cat := DbOne('SELECT * FROM categories WHERE id = ?', [LynInt(Thread.GetInt('category_id'))]);
+  Seeding := AtTs > 0;
+  if not Thread['deleted_at'].IsNull then ForumFail('That thread was deleted.');
+  if (Thread.GetInt('locked') = 1) and (not IsStaff(User)) then
+    ForumFail('This thread is locked: only moderators can reply.');
+  if not Seeding then AssertCanPost(User, 'post', Body, Cat);
+  EffReplyTo := ReplyToId;
+  if (EffReplyTo > 0) and DbOne('SELECT 1 AS x FROM posts WHERE id = ? AND thread_id = ?', [LynInt(EffReplyTo), LynInt(ThreadId)]).IsNull then
+    EffReplyTo := 0;
+  if AtTs > 0 then At := AtTs else At := UnixNow;
+
+  LynDbInstance.BeginTx;
+  try
+    Num := DbScalar('SELECT COALESCE(MAX(number), 0) FROM posts WHERE thread_id = ?', [LynInt(ThreadId)]).AsInt(0) + 1;
+    PostId := InsertPostRow(User, ThreadId, Num, Body, EffReplyTo, At);
+    DbExec('UPDATE threads SET reply_count = reply_count + 1, last_post_at = ?, last_post_user_id = ?, last_post_id = ? WHERE id = ?',
+      [LynInt(At), LynInt(User.GetInt('id')), LynInt(PostId), LynInt(ThreadId)]);
+    DbExec('UPDATE categories SET post_count = post_count + 1 WHERE id = ?', [LynInt(Thread.GetInt('category_id'))]);
+    DbExec('UPDATE users SET post_count = post_count + 1 WHERE id = ?', [LynInt(User.GetInt('id'))]);
+    DbExec('INSERT OR IGNORE INTO subscriptions (user_id, thread_id, level) VALUES (?, ?, ''tracking'')', [LynInt(User.GetInt('id')), LynInt(ThreadId)]);
+    DbExec('INSERT INTO thread_reads (user_id, thread_id, last_number) VALUES (?, ?, ?) ON CONFLICT (user_id, thread_id) DO UPDATE SET last_number = MAX(last_number, excluded.last_number)',
+      [LynInt(User.GetInt('id')), LynInt(ThreadId), LynInt(Num)]);
+    IndexPost(PostId);
+    PostObj := DbOne('SELECT * FROM posts WHERE id = ?', [LynInt(PostId)]);
+    NotifyNewPost(PostObj, Thread, AnalyzeMarkdown(Body), At);
+    RecomputeHot(ThreadId);
+    SettleUser(User.GetInt('id'));
+    LynDbInstance.CommitTx;
+    PageNum := (Num + POSTS_PER_PAGE - 1) div POSTS_PER_PAGE;
+    Result := LynObj([LynStr('postId'), LynInt(PostId), LynStr('number'), LynInt(Num), LynStr('page'), LynInt(PageNum)]);
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+end;
+
+procedure UnacceptSolution(ThreadId: Int64);
+var
+  Thread, Post: TLynVal;
+begin
+  Thread := ThreadRow(ThreadId);
+  if Thread.IsNull or Thread['solved_post_id'].IsNull then Exit;
+  Post := DbOne('SELECT * FROM posts WHERE id = ?', [LynInt(Thread.GetInt('solved_post_id'))]);
+  DbExec('UPDATE threads SET solved_post_id = NULL WHERE id = ?', [LynInt(ThreadId)]);
+  if not Post.IsNull then
+  begin
+    DbExec('UPDATE users SET solution_count = MAX(0, solution_count - 1) WHERE id = ?', [LynInt(Post.GetInt('user_id'))]);
+    if Post.GetInt('user_id') <> Thread.GetInt('user_id') then
+    begin
+      AddReputation(Post.GetInt('user_id'), -15, 'accepted answer removed', Post.GetInt('id'));
+      AddReputation(Thread.GetInt('user_id'), -2, 'unaccepted an answer', Post.GetInt('id'));
+    end;
+  end;
+end;
+
+function ToggleSolution(const User: TLynVal; PostId: Int64; AtTs: Int64 = 0): TLynVal;
+var
+  Post, Thread: TLynVal;
+  CurSolved: Int64;
+begin
+  Post := DbOne('SELECT * FROM posts WHERE id = ?', [LynInt(PostId)]);
+  if Post.IsNull then ForumFail('Post not found.', 404);
+  Thread := ThreadRow(Post.GetInt('thread_id'));
+  if (Thread.GetInt('user_id') <> User.GetInt('id')) and (not IsStaff(User)) then
+    ForumFail('Only the person who asked (or a moderator) can accept a solution.', 403);
+  if Post.GetInt('number') = 1 then
+    ForumFail('The question itself can''t be its solution.');
+
+  LynDbInstance.BeginTx;
+  try
+    if not Thread['solved_post_id'].IsNull then CurSolved := Thread.GetInt('solved_post_id') else CurSolved := 0;
+    if CurSolved > 0 then
+    begin
+      UnacceptSolution(Thread.GetInt('id'));
+      if CurSolved = PostId then
+      begin
+        LynDbInstance.CommitTx;
+        Exit(LynNull);
+      end;
+    end;
+    DbExec('UPDATE threads SET solved_post_id = ? WHERE id = ?', [LynInt(PostId), LynInt(Thread.GetInt('id'))]);
+    DbExec('UPDATE users SET solution_count = solution_count + 1 WHERE id = ?', [LynInt(Post.GetInt('user_id'))]);
+    if Post.GetInt('user_id') <> Thread.GetInt('user_id') then
+    begin
+      AddReputation(Post.GetInt('user_id'), 15, 'accepted answer', PostId, User.GetInt('id'), AtTs);
+      AddReputation(Thread.GetInt('user_id'), 2, 'accepted an answer', PostId, 0, AtTs);
+    end;
+    NotifyUser(Post.GetInt('user_id'), 'accepted', User.GetInt('id'), Thread.GetInt('id'), PostId, '', AtTs);
+    SettleUser(Post.GetInt('user_id'));
+    LynDbInstance.CommitTx;
+    Result := LynInt(PostId);
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+end;
+
+function DeleteThread(const User: TLynVal; ThreadId: Int64; const Reason: AnsiString = ''): TLynVal;
+var
+  Thread: TLynVal;
+  DetailStr, NoteSuffix: AnsiString;
+begin
+  Thread := ThreadRow(ThreadId);
+  if Thread.IsNull then ForumFail('Thread not found.', 404);
+  LynDbInstance.BeginTx;
+  try
+    DbExec('UPDATE threads SET deleted_at = ? WHERE id = ?', [LynInt(UnixNow), LynInt(ThreadId)]);
+    DbExec('UPDATE categories SET thread_count = MAX(0, thread_count - 1), post_count = MAX(0, post_count - ?) WHERE id = ?',
+      [LynInt(Thread.GetInt('reply_count') + 1), LynInt(Thread.GetInt('category_id'))]);
+    DbExec('UPDATE users SET thread_count = MAX(0, thread_count - 1) WHERE id = ?', [LynInt(Thread.GetInt('user_id'))]);
+    UnindexThread(ThreadId);
+    if Thread.GetInt('user_id') <> User.GetInt('id') then
+    begin
+      if Reason <> '' then DetailStr := Reason else DetailStr := Thread.GetStr('title');
+      ModLog(User.GetInt('id'), 'delete_thread', 'thread', ThreadId, DetailStr);
+      if Reason <> '' then NoteSuffix := ': ' + Reason else NoteSuffix := '.';
+      NotifyUser(Thread.GetInt('user_id'), 'mod', User.GetInt('id'), 0, 0, 'A moderator deleted your thread "' + Thread.GetStr('title') + '"' + NoteSuffix);
+    end;
+    LynDbInstance.CommitTx;
+    Result := LynObj([LynStr('ok'), LynBool(True), LynStr('redirect'), LynStr('/')]);
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+end;
+
+function DeletePost(const User: TLynVal; PostId: Int64; const Reason: AnsiString = ''): TLynVal;
+var
+  Post, Thread: TLynVal;
+  Own, Staff: Boolean;
+  NoteSuffix: AnsiString;
+begin
+  Post := DbOne('SELECT * FROM posts WHERE id = ?', [LynInt(PostId)]);
+  if Post.IsNull then ForumFail('Post not found.', 404);
+  Thread := ThreadRow(Post.GetInt('thread_id'));
+  Own := Post.GetInt('user_id') = User.GetInt('id');
+  Staff := IsStaff(User);
+  if (not Staff) and (not Own) then
+    ForumFail('You can only delete your own posts.', 403);
+  if not Post['deleted_at'].IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(True), LynStr('redirect'), LynStr('')]));
+  if Post.GetInt('number') = 1 then
+  begin
+    if (not Staff) and (Thread.GetInt('reply_count') > 0) then
+      ForumFail('A thread with replies can only be deleted by a moderator. Flag it if it needs to go.');
+    Exit(DeleteThread(User, Thread.GetInt('id'), Reason));
+  end;
+
+  LynDbInstance.BeginTx;
+  try
+    DbExec('UPDATE posts SET deleted_at = ?, deleted_by = ? WHERE id = ?', [LynInt(UnixNow), LynInt(User.GetInt('id')), LynInt(PostId)]);
+    DbExec('UPDATE threads SET reply_count = MAX(0, reply_count - 1) WHERE id = ?', [LynInt(Thread.GetInt('id'))]);
+    DbExec('UPDATE users SET post_count = MAX(0, post_count - 1) WHERE id = ?', [LynInt(Post.GetInt('user_id'))]);
+    if (not Thread['solved_post_id'].IsNull) and (Thread.GetInt('solved_post_id') = PostId) then
+      UnacceptSolution(Thread.GetInt('id'));
+    RefreshLastPost(Thread.GetInt('id'));
+    IndexPost(PostId);
+    if not Own then
+    begin
+      ModLog(User.GetInt('id'), 'delete_post', 'post', PostId, Reason);
+      if Reason <> '' then NoteSuffix := ': ' + Reason else NoteSuffix := '.';
+      NotifyUser(Post.GetInt('user_id'), 'mod', User.GetInt('id'), Thread.GetInt('id'), PostId, 'A moderator deleted your post' + NoteSuffix);
+    end;
+    LynDbInstance.CommitTx;
+    Result := LynObj([LynStr('ok'), LynBool(True), LynStr('redirect'), LynStr('')]);
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+end;
+
+procedure RestorePost(const User: TLynVal; PostId: Int64);
+var
+  Post: TLynVal;
+begin
+  if not IsStaff(User) then ForumFail('Only moderators can restore posts.', 403);
+  Post := DbOne('SELECT * FROM posts WHERE id = ?', [LynInt(PostId)]);
+  if Post.IsNull then ForumFail('Post not found.', 404);
+  if Post['deleted_at'].IsNull then Exit;
+  LynDbInstance.BeginTx;
+  try
+    DbExec('UPDATE posts SET deleted_at = NULL, deleted_by = NULL WHERE id = ?', [LynInt(PostId)]);
+    if Post.GetInt('number') > 1 then
+      DbExec('UPDATE threads SET reply_count = reply_count + 1 WHERE id = ?', [LynInt(Post.GetInt('thread_id'))]);
+    DbExec('UPDATE users SET post_count = post_count + 1 WHERE id = ?', [LynInt(Post.GetInt('user_id'))]);
+    RefreshLastPost(Post.GetInt('thread_id'));
+    IndexPost(PostId);
+    ModLog(User.GetInt('id'), 'restore_post', 'post', PostId);
+    LynDbInstance.CommitTx;
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+end;
+
+function CanEditPost(const User, Post, Thread: TLynVal): Boolean;
+begin
+  if IsStaff(User) then Exit(True);
+  Result := (Post.GetInt('user_id') = User.GetInt('id')) and
+            Post['deleted_at'].IsNull and
+            (Thread.GetInt('locked') = 0) and
+            (not IsSuspended(User));
+end;
+
+function EditPost(const User: TLynVal; PostId: Int64; const RawBody: AnsiString; const Reason: AnsiString = ''): TLynVal;
+var
+  Post, Thread, EditedAtVal: TLynVal;
+  Body, Html: AnsiString;
+  Own, InGrace: Boolean;
+  AddEdit: Integer;
+begin
+  Post := DbOne('SELECT * FROM posts WHERE id = ?', [LynInt(PostId)]);
+  if Post.IsNull then ForumFail('Post not found.', 404);
+  Thread := ThreadRow(Post.GetInt('thread_id'));
+  if not CanEditPost(User, Post, Thread) then
+    ForumFail('You can''t edit this post.', 403);
+  Body := Trim(RawBody);
+  if Body = Post.GetStr('body') then
+    Exit(LynObj([LynStr('html'), LynStr(Post.GetStr('html')), LynStr('editCount'), LynInt(Post.GetInt('edit_count'))]));
+  AssertBodyOk(User, Body);
+
+  LynDbInstance.BeginTx;
+  try
+    Own := Post.GetInt('user_id') = User.GetInt('id');
+    InGrace := Own and Post['edited_at'].IsNull and (UnixNow - Post.GetInt('created_at') < EDIT_GRACE_SECONDS);
+    if not InGrace then
+      DbExec('INSERT INTO post_revisions (post_id, editor_id, body, reason, created_at) VALUES (?, ?, ?, ?, ?)',
+        [LynInt(PostId), LynInt(User.GetInt('id')), LynStr(Post.GetStr('body')), LynStr(Copy(Trim(Reason), 1, 140)), LynInt(UnixNow)]);
+    Html := RenderMarkdown(Body);
+    if InGrace then begin EditedAtVal := LynNull; AddEdit := 0; end
+    else begin EditedAtVal := LynInt(UnixNow); AddEdit := 1; end;
+    DbExec('UPDATE posts SET body = ?, html = ?, edited_at = ?, edit_count = edit_count + ? WHERE id = ?',
+      [LynStr(Body), LynStr(Html), EditedAtVal, LynInt(AddEdit), LynInt(PostId)]);
+    IndexPost(PostId);
+    if not Own then ModLog(User.GetInt('id'), 'edit_post', 'post', PostId, Reason);
+    LynDbInstance.CommitTx;
+    Result := LynObj([LynStr('html'), LynStr(Html), LynStr('editCount'), LynInt(Post.GetInt('edit_count') + AddEdit)]);
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+end;
+
+{ --- Votes, Reactions, Bookmarks, Subscriptions ---------------------------------- }
+
+function VotePost(const User: TLynVal; PostId: Int64; Value: Integer; AtTs: Int64 = 0): TLynVal;
+var
+  V, OldV, Delta: Integer;
+  Post: TLynVal;
+  At, AuthorId: Int64;
+begin
+  V := Value;
+  if V < -1 then V := -1;
+  if V > 1 then V := 1;
+  Post := DbOne('SELECT * FROM posts WHERE id = ?', [LynInt(PostId)]);
+  if Post.IsNull then ForumFail('Post not found.', 404);
+  if not Post['deleted_at'].IsNull then ForumFail('That post was deleted.');
+  if Post.GetInt('user_id') = User.GetInt('id') then ForumFail('You can''t vote on your own post.');
+  if (AtTs = 0) and IsSuspended(User) then ForumFail('Suspended accounts can''t vote.', 403);
+  if (V = -1) and (AtTs = 0) and (User.GetInt('trust_level') < 2) then
+    ForumFail('Down-votes unlock at trust level 2. Flag the post if it breaks the rules.');
+
+  LynDbInstance.BeginTx;
+  try
+    OldV := Integer(DbScalar('SELECT COALESCE(value, 0) FROM votes WHERE post_id = ? AND user_id = ?',
+      [LynInt(PostId), LynInt(User.GetInt('id'))]).AsInt(0));
+    if OldV = V then
+    begin
+      LynDbInstance.CommitTx;
+      Exit(LynObj([LynStr('score'), LynInt(Post.GetInt('score')), LynStr('myVote'), LynInt(V)]));
+    end;
+    if AtTs > 0 then At := AtTs else At := UnixNow;
+    if V = 0 then
+      DbExec('DELETE FROM votes WHERE post_id = ? AND user_id = ?', [LynInt(PostId), LynInt(User.GetInt('id'))])
+    else
+      DbExec('INSERT OR REPLACE INTO votes (post_id, user_id, value, created_at) VALUES (?, ?, ?, ?)',
+        [LynInt(PostId), LynInt(User.GetInt('id')), LynInt(V), LynInt(At)]);
+
+    Delta := V - OldV;
+    DbExec('UPDATE posts SET score = score + ? WHERE id = ?', [LynInt(Delta), LynInt(PostId)]);
+    if Post.GetInt('number') = 1 then
+      DbExec('UPDATE threads SET score = score + ? WHERE id = ?', [LynInt(Delta), LynInt(Post.GetInt('thread_id'))]);
+
+    AuthorId := Post.GetInt('user_id');
+    if OldV = 1 then
+      AddReputation(AuthorId, -10, 'upvote removed', PostId, User.GetInt('id'), At)
+    else if OldV = -1 then
+    begin
+      AddReputation(AuthorId, 2, 'downvote removed', PostId, User.GetInt('id'), At);
+      AddReputation(User.GetInt('id'), 1, 'downvote cast removed', PostId, 0, At);
+    end;
+
+    if V = 1 then
+      AddReputation(AuthorId, 10, 'upvote', PostId, User.GetInt('id'), At)
+    else if V = -1 then
+    begin
+      AddReputation(AuthorId, -2, 'downvote', PostId, User.GetInt('id'), At);
+      AddReputation(User.GetInt('id'), -1, 'downvote cast', PostId, 0, At);
+    end;
+
+    RecomputeHot(Post.GetInt('thread_id'));
+    SettleUser(AuthorId);
+    LynDbInstance.CommitTx;
+    Result := LynObj([LynStr('score'), LynInt(Post.GetInt('score') + Delta), LynStr('myVote'), LynInt(V)]);
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+end;
+
+function PostReactions(PostId, ViewerId: Int64): TLynVal;
+var
+  MineRows, CountRows, MineMap, CountMap, Choices, R: TLynVal;
+  I: SizeInt;
+  Emoji: AnsiString;
+begin
+  MineMap := LynObj;
+  if ViewerId > 0 then
+  begin
+    MineRows := DbQuery('SELECT emoji FROM reactions WHERE post_id = ? AND user_id = ?', [LynInt(PostId), LynInt(ViewerId)]);
+    for I := 0 to MineRows.Len - 1 do
+      MineMap[MineRows.At[I].GetStr('emoji')] := LynBool(True);
+  end;
+  CountMap := LynObj;
+  CountRows := DbQuery(
+    'SELECT emoji, COUNT(*) AS n, GROUP_CONCAT(u.username, '', '') AS who ' +
+    'FROM reactions r JOIN users u ON u.id = r.user_id WHERE post_id = ? GROUP BY emoji',
+    [LynInt(PostId)]
+  );
+  for I := 0 to CountRows.Len - 1 do
+    CountMap[CountRows.At[I].GetStr('emoji')] := CountRows.At[I];
+
+  Choices := ForumReactions;
+  Result := LynArr;
+  for I := 0 to Choices.Len - 1 do
+  begin
+    Emoji := Choices.At[I].AsStr;
+    if CountMap.Has(Emoji) then
+    begin
+      R := CountMap[Emoji];
+      Result.Push(LynObj([
+        LynStr('emoji'), LynStr(Emoji),
+        LynStr('n'), LynInt(R.GetInt('n')),
+        LynStr('who'), LynStr(R.GetStr('who')),
+        LynStr('mine'), LynBool(MineMap.Has(Emoji))
+      ]));
+    end;
+  end;
+end;
+
+function ToggleReaction(const User: TLynVal; PostId: Int64; const Emoji: AnsiString; AtTs: Int64 = 0): TLynVal;
+var
+  Post: TLynVal;
+  At: Int64;
+begin
+  if not IsValidReaction(Emoji) then ForumFail('Unknown reaction.');
+  Post := DbOne('SELECT * FROM posts WHERE id = ?', [LynInt(PostId)]);
+  if Post.IsNull then ForumFail('Post not found.', 404);
+  if AtTs > 0 then At := AtTs else At := UnixNow;
+
+  LynDbInstance.BeginTx;
+  try
+    if not DbOne('SELECT 1 AS x FROM reactions WHERE post_id = ? AND user_id = ? AND emoji = ?',
+      [LynInt(PostId), LynInt(User.GetInt('id')), LynStr(Emoji)]).IsNull then
+    begin
+      DbExec('DELETE FROM reactions WHERE post_id = ? AND user_id = ? AND emoji = ?',
+        [LynInt(PostId), LynInt(User.GetInt('id')), LynStr(Emoji)]);
+    end
+    else
+    begin
+      if DbScalar('SELECT COUNT(*) FROM reactions WHERE post_id = ? AND user_id = ?', [LynInt(PostId), LynInt(User.GetInt('id'))]).AsInt(0) >= 3 then
+        ForumFail('Up to 3 reactions per post.');
+      DbExec('INSERT INTO reactions (post_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)',
+        [LynInt(PostId), LynInt(User.GetInt('id')), LynStr(Emoji), LynInt(At)]);
+      NotifyReaction(Post.GetInt('user_id'), User.GetInt('id'), Post.GetInt('thread_id'), PostId, Emoji);
+      AwardBadges(Post.GetInt('user_id'));
+    end;
+    LynDbInstance.CommitTx;
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+  Result := PostReactions(PostId, User.GetInt('id'));
+end;
+
+function ToggleBookmark(const User: TLynVal; PostId: Int64; const Note: AnsiString = ''): Boolean;
+begin
+  if DbOne('SELECT 1 AS x FROM posts WHERE id = ?', [LynInt(PostId)]).IsNull then
+    ForumFail('Post not found.', 404);
+  if not DbOne('SELECT 1 AS x FROM bookmarks WHERE user_id = ? AND post_id = ?', [LynInt(User.GetInt('id')), LynInt(PostId)]).IsNull then
+  begin
+    DbExec('DELETE FROM bookmarks WHERE user_id = ? AND post_id = ?', [LynInt(User.GetInt('id')), LynInt(PostId)]);
+    Exit(False);
+  end;
+  DbExec('INSERT INTO bookmarks (user_id, post_id, note, created_at) VALUES (?, ?, ?, ?)',
+    [LynInt(User.GetInt('id')), LynInt(PostId), LynStr(Copy(Note, 1, 200)), LynInt(UnixNow)]);
+  Result := True;
+end;
+
+function UserBookmarks(UserId: Int64): TLynVal;
+var
+  Rows, B: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery(
+    'SELECT b.*, p.thread_id, p.number, p.body, p.created_at AS posted_at, t.title, u.username, u.display_name, u.hue ' +
+    'FROM bookmarks b JOIN posts p ON p.id = b.post_id JOIN threads t ON t.id = p.thread_id JOIN users u ON u.id = p.user_id ' +
+    'WHERE b.user_id = ? AND p.deleted_at IS NULL AND t.deleted_at IS NULL ORDER BY b.created_at DESC',
+    [LynInt(UserId)]
+  );
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    B := Rows.At[I];
+    Result.Push(LynObj([
+      LynStr('postId'), LynInt(B.GetInt('post_id')),
+      LynStr('threadId'), LynInt(B.GetInt('thread_id')),
+      LynStr('title'), LynStr(B.GetStr('title')),
+      LynStr('number'), LynInt(B.GetInt('number')),
+      LynStr('excerpt'), LynStr(ExcerptText(B.GetStr('body'), 220)),
+      LynStr('note'), LynStr(B.GetStr('note')),
+      LynStr('author'), UserRef(B.GetStr('username'), B.GetStr('display_name'), B.GetInt('hue')),
+      LynStr('createdAt'), LynInt(B.GetInt('created_at')),
+      LynStr('postedAt'), LynInt(B.GetInt('posted_at'))
+    ]));
+  end;
+end;
+
+function SetSubscription(const User: TLynVal; ThreadId: Int64; const Level: AnsiString): AnsiString;
+begin
+  if (Level <> 'watching') and (Level <> 'tracking') and (Level <> 'muted') and (Level <> 'normal') then
+    ForumFail('Unknown notification level.');
+  if Level = 'normal' then
+    DbExec('DELETE FROM subscriptions WHERE user_id = ? AND thread_id = ?', [LynInt(User.GetInt('id')), LynInt(ThreadId)])
+  else
+    DbExec('INSERT OR REPLACE INTO subscriptions (user_id, thread_id, level) VALUES (?, ?, ?)',
+      [LynInt(User.GetInt('id')), LynInt(ThreadId), LynStr(Level)]);
+  Result := Level;
+end;
+
+{ --- Feeds & Views --------------------------------------------------------------- }
+
+function DecorateThreads(const List, Viewer: TLynVal): TLynVal;
+var
+  Ids, TagRows, PartRows, ReadRows, TagsMap, PartsMap, ReadsMap, R, T, Arr, UnreadVal: TLynVal;
+  ParamArr, ReadParams: TLynValArray;
+  I: SizeInt;
+  TidKey: AnsiString;
+  PostsTotal, UnreadNum: Int64;
+begin
+  Result := LynArr;
+  if List.Len = 0 then Exit;
+  Ids := LynArr;
+  SetLength(ParamArr, List.Len);
+  for I := 0 to List.Len - 1 do
+  begin
+    Ids.Push(LynInt(List.At[I].GetInt('id')));
+    ParamArr[I] := LynInt(List.At[I].GetInt('id'));
+  end;
+
+  TagsMap := LynObj;
+  TagRows := DbQuery(
+    'SELECT tt.thread_id, g.name FROM thread_tags tt JOIN tags g ON g.id = tt.tag_id ' +
+    'WHERE tt.thread_id IN (' + SqlMarks(List.Len) + ') ORDER BY g.name',
+    ParamArr
+  );
+  for I := 0 to TagRows.Len - 1 do
+  begin
+    R := TagRows.At[I];
+    TidKey := IntToStr(R.GetInt('thread_id'));
+    if TagsMap.Has(TidKey) then Arr := TagsMap[TidKey] else Arr := LynArr;
+    Arr.Push(LynStr(R.GetStr('name')));
+    TagsMap[TidKey] := Arr;
+  end;
+
+  PartsMap := LynObj;
+  PartRows := DbQuery(
+    'SELECT p.thread_id, u.username, u.display_name, u.hue, COUNT(*) AS n FROM posts p JOIN users u ON u.id = p.user_id ' +
+    'WHERE p.thread_id IN (' + SqlMarks(List.Len) + ') AND p.deleted_at IS NULL GROUP BY p.thread_id, u.id ORDER BY n DESC',
+    ParamArr
+  );
+  for I := 0 to PartRows.Len - 1 do
+  begin
+    R := PartRows.At[I];
+    TidKey := IntToStr(R.GetInt('thread_id'));
+    if PartsMap.Has(TidKey) then Arr := PartsMap[TidKey] else Arr := LynArr;
+    if Arr.Len < 5 then
+    begin
+      Arr.Push(UserRef(R.GetStr('username'), R.GetStr('display_name'), R.GetInt('hue')));
+      PartsMap[TidKey] := Arr;
+    end;
+  end;
+
+  ReadsMap := LynObj;
+  if not Viewer.IsNull then
+  begin
+    SetLength(ReadParams, List.Len + 1);
+    ReadParams[0] := LynInt(Viewer.GetInt('id'));
+    for I := 0 to List.Len - 1 do ReadParams[I + 1] := ParamArr[I];
+    ReadRows := DbQuery(
+      'SELECT thread_id, last_number FROM thread_reads WHERE user_id = ? AND thread_id IN (' + SqlMarks(List.Len) + ')',
+      ReadParams
+    );
+    for I := 0 to ReadRows.Len - 1 do
+      ReadsMap[IntToStr(ReadRows.At[I].GetInt('thread_id'))] := LynInt(ReadRows.At[I].GetInt('last_number'));
+  end;
+
+  for I := 0 to List.Len - 1 do
+  begin
+    T := List.At[I];
+    TidKey := IntToStr(T.GetInt('id'));
+    PostsTotal := T.GetInt('reply_count') + 1;
+    if Viewer.IsNull or (not ReadsMap.Has(TidKey)) then
+      UnreadVal := LynNull
+    else
+    begin
+      UnreadNum := PostsTotal - ReadsMap.GetInt(TidKey, 0);
+      if UnreadNum < 0 then UnreadNum := 0;
+      UnreadVal := LynInt(UnreadNum);
+    end;
+
+    Result.Push(LynObj([
+      LynStr('id'), LynInt(T.GetInt('id')),
+      LynStr('firstPostId'), LynInt(T.GetInt('first_post_id')),
+      LynStr('title'), LynStr(T.GetStr('title')),
+      LynStr('excerpt'), LynStr(ExcerptText(T.GetStr('first_body'), 160)),
+      LynStr('createdAt'), LynInt(T.GetInt('created_at')),
+      LynStr('lastPostAt'), LynInt(T.GetInt('last_post_at')),
+      LynStr('replies'), LynInt(T.GetInt('reply_count')),
+      LynStr('views'), LynInt(T.GetInt('view_count')),
+      LynStr('score'), LynInt(T.GetInt('score')),
+      LynStr('pinned'), LynBool(T.GetInt('pinned') = 1),
+      LynStr('locked'), LynBool(T.GetInt('locked') = 1),
+      LynStr('solved'), LynBool(not T['solved_post_id'].IsNull),
+      LynStr('hasPoll'), LynBool(not T['has_poll'].IsNull),
+      LynStr('qa'), LynBool(T.GetInt('c_qa') = 1),
+      LynStr('author'), UserRef(T.GetStr('a_username'), T.GetStr('a_name'), T.GetInt('a_hue')),
+      LynStr('lastPoster'), UserRef(T.GetStr('l_username'), T.GetStr('l_name'), T.GetInt('l_hue')),
+      LynStr('category'), LynObj([
+        LynStr('id'), LynInt(T.GetInt('category_id')),
+        LynStr('name'), LynStr(T.GetStr('c_name')),
+        LynStr('slug'), LynStr(T.GetStr('c_slug')),
+        LynStr('color'), LynStr(T.GetStr('c_color'))
+      ]),
+      LynStr('tags'), TagsMap.Get(TidKey, LynArr),
+      LynStr('participants'), PartsMap.Get(TidKey, LynArr),
+      LynStr('unread'), UnreadVal,
+      LynStr('lastRead'), LynInt(ReadsMap.GetInt(TidKey, 0))
+    ]));
+  end;
+  if Ids.Kind = lvNull then ;
+end;
+
+function ThreadFeed(const Viewer, Opts: TLynVal): TLynVal;
+var
+  Sort, Filter, TagName, PinFirst, OrderSql, WhereSql: AnsiString;
+  Page, PerPage: Integer;
+  Visible, CatIds, Params, List: TLynVal;
+  AuthorId, Total, PagesCnt: Int64;
+  Wheres: TStringList;
+  I: SizeInt;
+  CountParams, ListParams: TLynValArray;
+begin
+  Sort := Opts.GetStr('sort', 'hot');
+  Filter := Opts.GetStr('filter', '');
+  TagName := Opts.GetStr('tag', '');
+  AuthorId := Opts.GetInt('authorId', 0);
+  Page := Integer(Opts.GetInt('page', 1));
+  if Page < 1 then Page := 1;
+  PerPage := Integer(Opts.GetInt('perPage', THREADS_PER_PAGE));
+  if PerPage < 1 then PerPage := THREADS_PER_PAGE;
+
+  Visible := VisibleCategoryIds(Viewer);
+  Wheres := TStringList.Create;
+  try
+    Params := LynArr;
+    Wheres.Add('t.deleted_at IS NULL');
+    if Visible.Len > 0 then
+    begin
+      Wheres.Add('t.category_id IN (' + SqlMarks(Visible.Len) + ')');
+      for I := 0 to Visible.Len - 1 do Params.Push(Visible.At[I]);
+    end
+    else
+      Wheres.Add('1 = 0');
+
+    if not IsStaff(Viewer) then
+    begin
+      Wheres.Add('(t.first_post_id NOT IN (SELECT id FROM posts WHERE hidden_reason IS NOT NULL) OR t.user_id = ?)');
+      if Viewer.IsNull then Params.Push(LynInt(0)) else Params.Push(LynInt(Viewer.GetInt('id')));
+    end;
+
+    CatIds := Opts.Get('categoryIds', LynArr);
+    if (CatIds.Kind = lvArr) and (CatIds.Len > 0) then
+    begin
+      Wheres.Add('t.category_id IN (' + SqlMarks(CatIds.Len) + ')');
+      for I := 0 to CatIds.Len - 1 do Params.Push(CatIds.At[I]);
+    end;
+
+    if TagName <> '' then
+    begin
+      Wheres.Add('t.id IN (SELECT tt.thread_id FROM thread_tags tt JOIN tags g ON g.id = tt.tag_id WHERE g.name = ?)');
+      Params.Push(LynStr(TagName));
+    end;
+
+    if AuthorId > 0 then
+    begin
+      Wheres.Add('t.user_id = ?');
+      Params.Push(LynInt(AuthorId));
+    end;
+
+    if Filter = 'unanswered' then
+      Wheres.Add('t.reply_count = 0 AND t.locked = 0')
+    else if Filter = 'solved' then
+      Wheres.Add('t.solved_post_id IS NOT NULL')
+    else if Filter = 'unsolved' then
+      Wheres.Add('t.solved_post_id IS NULL AND t.category_id IN (SELECT id FROM categories WHERE qa = 1)')
+    else if (Filter = 'following') and (not Viewer.IsNull) then
+    begin
+      Wheres.Add('t.id IN (SELECT thread_id FROM subscriptions WHERE user_id = ? AND level IN (''watching'', ''tracking''))');
+      Params.Push(LynInt(Viewer.GetInt('id')));
+    end
+    else if (Filter = 'unread') and (not Viewer.IsNull) then
+    begin
+      Wheres.Add('t.id IN (SELECT r.thread_id FROM thread_reads r WHERE r.user_id = ? AND r.last_number < t.reply_count + 1)');
+      Params.Push(LynInt(Viewer.GetInt('id')));
+    end;
+
+    if Opts.GetBool('pinFirst', True) then PinFirst := 't.pinned DESC, ' else PinFirst := '';
+    if Sort = 'new' then OrderSql := 't.created_at DESC'
+    else if Sort = 'active' then OrderSql := 't.last_post_at DESC'
+    else if Sort = 'top' then OrderSql := 't.score DESC, t.reply_count DESC'
+    else if Sort = 'views' then OrderSql := 't.view_count DESC'
+    else OrderSql := 't.hot DESC';
+
+    WhereSql := '';
+    for I := 0 to Wheres.Count - 1 do
+    begin
+      if I > 0 then WhereSql := WhereSql + ' AND ';
+      WhereSql := WhereSql + Wheres[I];
+    end;
+
+    SetLength(CountParams, Params.Len);
+    for I := 0 to Params.Len - 1 do CountParams[I] := Params.At[I];
+    Total := DbScalar('SELECT COUNT(*) FROM threads t WHERE ' + WhereSql, CountParams).AsInt(0);
+
+    SetLength(ListParams, Params.Len + 2);
+    for I := 0 to Params.Len - 1 do ListParams[I] := Params.At[I];
+    ListParams[Params.Len] := LynInt(PerPage);
+    ListParams[Params.Len + 1] := LynInt((Page - 1) * PerPage);
+
+    List := DbQuery(
+      'SELECT t.*, a.username AS a_username, a.display_name AS a_name, a.hue AS a_hue, ' +
+      'l.username AS l_username, l.display_name AS l_name, l.hue AS l_hue, ' +
+      'c.name AS c_name, c.slug AS c_slug, c.color AS c_color, c.qa AS c_qa, ' +
+      '(SELECT body FROM posts WHERE id = t.first_post_id) AS first_body, ' +
+      '(SELECT 1 FROM polls WHERE thread_id = t.id) AS has_poll ' +
+      'FROM threads t JOIN users a ON a.id = t.user_id JOIN users l ON l.id = t.last_post_user_id JOIN categories c ON c.id = t.category_id ' +
+      'WHERE ' + WhereSql + ' ORDER BY ' + PinFirst + OrderSql + ', t.id DESC LIMIT ? OFFSET ?',
+      ListParams
+    );
+
+    PagesCnt := (Total + PerPage - 1) div PerPage;
+    if PagesCnt < 1 then PagesCnt := 1;
+    Result := LynObj([
+      LynStr('threads'), DecorateThreads(List, Viewer),
+      LynStr('total'), LynInt(Total),
+      LynStr('pages'), LynInt(PagesCnt)
+    ]);
+  finally
+    Wheres.Free;
+  end;
+end;
+
+function ThreadView(Id: Int64; const Viewer: TLynVal): TLynVal;
+var
+  T, Poll, TagRows, TagsArr, ParentCat: TLynVal;
+  Sub: AnsiString;
+  LastRead, PostCount, PagesCnt: Int64;
+  I: SizeInt;
+begin
+  T := DbOne(
+    'SELECT t.*, c.name AS c_name, c.slug AS c_slug, c.color AS c_color, c.qa AS c_qa, c.staff_only, c.parent_id AS c_parent, ' +
+    '(SELECT name FROM categories WHERE id = c.parent_id) AS c_parent_name, ' +
+    '(SELECT slug FROM categories WHERE id = c.parent_id) AS c_parent_slug, ' +
+    'u.username, u.display_name, u.hue ' +
+    'FROM threads t JOIN categories c ON c.id = t.category_id JOIN users u ON u.id = t.user_id WHERE t.id = ?',
+    [LynInt(Id)]
+  );
+  if T.IsNull then Exit(LynNull);
+  if (not T['deleted_at'].IsNull) and (not IsStaff(Viewer)) then Exit(LynNull);
+  if (T.GetInt('staff_only') = 1) and (not IsStaff(Viewer)) then Exit(LynNull);
+
+  Sub := 'normal';
+  LastRead := 0;
+  if not Viewer.IsNull then
+  begin
+    Sub := DbScalar('SELECT level FROM subscriptions WHERE user_id = ? AND thread_id = ?',
+      [LynInt(Viewer.GetInt('id')), LynInt(Id)]).AsStr('normal');
+    if Sub = '' then Sub := 'normal';
+    LastRead := DbScalar('SELECT last_number FROM thread_reads WHERE user_id = ? AND thread_id = ?',
+      [LynInt(Viewer.GetInt('id')), LynInt(Id)]).AsInt(0);
+  end;
+
+  Poll := DbOne('SELECT id FROM polls WHERE thread_id = ?', [LynInt(Id)]);
+  PostCount := DbScalar('SELECT COALESCE(MAX(number), 1) FROM posts WHERE thread_id = ?', [LynInt(Id)]).AsInt(1);
+  PagesCnt := (PostCount + POSTS_PER_PAGE - 1) div POSTS_PER_PAGE;
+  if PagesCnt < 1 then PagesCnt := 1;
+
+  TagRows := DbQuery('SELECT g.name FROM thread_tags tt JOIN tags g ON g.id = tt.tag_id WHERE tt.thread_id = ? ORDER BY g.name', [LynInt(Id)]);
+  TagsArr := LynArr;
+  for I := 0 to TagRows.Len - 1 do TagsArr.Push(LynStr(TagRows.At[I].GetStr('name')));
+
+  if not T['c_parent'].IsNull then
+    ParentCat := LynObj([LynStr('name'), LynStr(T.GetStr('c_parent_name')), LynStr('slug'), LynStr(T.GetStr('c_parent_slug'))])
+  else
+    ParentCat := LynNull;
+
+  Result := LynObj([
+    LynStr('id'), LynInt(T.GetInt('id')),
+    LynStr('title'), LynStr(T.GetStr('title')),
+    LynStr('createdAt'), LynInt(T.GetInt('created_at')),
+    LynStr('lastPostAt'), LynInt(T.GetInt('last_post_at')),
+    LynStr('replies'), LynInt(T.GetInt('reply_count')),
+    LynStr('views'), LynInt(T.GetInt('view_count')),
+    LynStr('score'), LynInt(T.GetInt('score')),
+    LynStr('pinned'), LynBool(T.GetInt('pinned') = 1),
+    LynStr('locked'), LynBool(T.GetInt('locked') = 1),
+    LynStr('deleted'), LynBool(not T['deleted_at'].IsNull),
+    LynStr('solvedPostId'), T['solved_post_id'],
+    LynStr('firstPostId'), LynInt(T.GetInt('first_post_id')),
+    LynStr('maxNumber'), LynInt(PostCount),
+    LynStr('pages'), LynInt(PagesCnt),
+    LynStr('qa'), LynBool(T.GetInt('c_qa') = 1),
+    LynStr('author'), UserRef(T.GetStr('username'), T.GetStr('display_name'), T.GetInt('hue')),
+    LynStr('authorId'), LynInt(T.GetInt('user_id')),
+    LynStr('category'), LynObj([
+      LynStr('id'), LynInt(T.GetInt('category_id')),
+      LynStr('name'), LynStr(T.GetStr('c_name')),
+      LynStr('slug'), LynStr(T.GetStr('c_slug')),
+      LynStr('color'), LynStr(T.GetStr('c_color'))
+    ]),
+    LynStr('parentCategory'), ParentCat,
+    LynStr('tags'), TagsArr,
+    LynStr('subscription'), LynStr(Sub),
+    LynStr('lastRead'), LynInt(LastRead),
+    LynStr('pollId'), LynVal(Poll.Get('id', LynNull)),
+    LynStr('canModerate'), LynBool(IsStaff(Viewer)),
+    LynStr('isAuthor'), LynBool((not Viewer.IsNull) and (Viewer.GetInt('id') = T.GetInt('user_id')))
+  ]);
+end;
+
+function ThreadPosts(const Thread: TLynVal; Page: Integer; const Viewer: TLynVal): TLynVal;
+var
+  FromNum, ToNum, Pid, ViewerId, NowTs: Int64;
+  List, P, RxArr, ReplyToObj, FlairArr: TLynVal;
+  FlairParts: TStringArray;
+  I, J: SizeInt;
+  Staff, Own, Deleted, Hidden, CanSee, Bookmarked, IsSol: Boolean;
+  MyVote: Int64;
+  HtmlOut, BodyOut, QuoteSrc: AnsiString;
+begin
+  if Page < 1 then Page := 1;
+  FromNum := Int64(Page - 1) * POSTS_PER_PAGE + 1;
+  ToNum := Int64(Page) * POSTS_PER_PAGE;
+  List := DbQuery(
+    'SELECT p.*, u.username, u.display_name, u.hue, u.role, u.trust_level, u.reputation, u.post_count, u.created_at AS u_created, u.suspended_until, ' +
+    'rp.number AS rp_number, ru.username AS rp_username, ' +
+    '(SELECT COUNT(*) FROM posts c WHERE c.reply_to_id = p.id AND c.deleted_at IS NULL) AS reply_children, ' +
+    '(SELECT GROUP_CONCAT(badge) FROM user_badges b WHERE b.user_id = u.id AND badge IN (''great-answer'', ''regular'', ''solver'')) AS flair ' +
+    'FROM posts p JOIN users u ON u.id = p.user_id ' +
+    'LEFT JOIN posts rp ON rp.id = p.reply_to_id LEFT JOIN users ru ON ru.id = rp.user_id ' +
+    'WHERE p.thread_id = ? AND p.number BETWEEN ? AND ? ORDER BY p.number',
+    [LynInt(Thread.GetInt('id')), LynInt(FromNum), LynInt(ToNum)]
+  );
+
+  Staff := IsStaff(Viewer);
+  if Viewer.IsNull then ViewerId := 0 else ViewerId := Viewer.GetInt('id');
+  NowTs := UnixNow;
+  Result := LynArr;
+
+  for I := 0 to List.Len - 1 do
+  begin
+    P := List.At[I];
+    Pid := P.GetInt('id');
+    Own := (ViewerId > 0) and (ViewerId = P.GetInt('user_id'));
+    Deleted := not P['deleted_at'].IsNull;
+    Hidden := not P['hidden_reason'].IsNull;
+    CanSee := ((not Deleted) and (not Hidden)) or Staff or (Own and (not Deleted));
+    if CanSee then HtmlOut := P.GetStr('html') else HtmlOut := '';
+    if (Own or Staff) and (not Deleted) then BodyOut := P.GetStr('body') else BodyOut := '';
+    if BodyOut <> '' then QuoteSrc := Copy(BodyOut, 1, 1200)
+    else QuoteSrc := Copy(StripHtmlTags(HtmlOut), 1, 1200);
+
+    MyVote := 0;
+    Bookmarked := False;
+    if ViewerId > 0 then
+    begin
+      MyVote := DbScalar('SELECT COALESCE(value, 0) FROM votes WHERE post_id = ? AND user_id = ?', [LynInt(Pid), LynInt(ViewerId)]).AsInt(0);
+      Bookmarked := not DbOne('SELECT 1 AS x FROM bookmarks WHERE user_id = ? AND post_id = ?', [LynInt(ViewerId), LynInt(Pid)]).IsNull;
+    end;
+    RxArr := PostReactions(Pid, ViewerId);
+
+    if not P['reply_to_id'].IsNull then
+      ReplyToObj := LynObj([
+        LynStr('id'), LynInt(P.GetInt('reply_to_id')),
+        LynStr('number'), LynInt(P.GetInt('rp_number')),
+        LynStr('username'), LynStr(P.GetStr('rp_username'))
+      ])
+    else
+      ReplyToObj := LynNull;
+
+    FlairArr := LynArr;
+    if P.GetStr('flair') <> '' then
+    begin
+      FlairParts := SplitString(P.GetStr('flair'), ',');
+      for J := 0 to High(FlairParts) do
+        if Trim(FlairParts[J]) <> '' then FlairArr.Push(LynStr(Trim(FlairParts[J])));
+    end;
+
+    IsSol := (not Thread['solvedPostId'].IsNull) and (Thread.GetInt('solvedPostId') = Pid);
+
+    Result.Push(LynObj([
+      LynStr('id'), LynInt(Pid),
+      LynStr('number'), LynInt(P.GetInt('number')),
+      LynStr('threadId'), LynInt(P.GetInt('thread_id')),
+      LynStr('html'), LynStr(HtmlOut),
+      LynStr('body'), LynStr(BodyOut),
+      LynStr('quote'), LynStr(QuoteSrc),
+      LynStr('createdAt'), LynInt(P.GetInt('created_at')),
+      LynStr('editedAt'), P['edited_at'],
+      LynStr('editCount'), LynInt(P.GetInt('edit_count')),
+      LynStr('score'), LynInt(P.GetInt('score')),
+      LynStr('myVote'), LynInt(MyVote),
+      LynStr('reactions'), RxArr,
+      LynStr('bookmarked'), LynBool(Bookmarked),
+      LynStr('replyTo'), ReplyToObj,
+      LynStr('replyChildren'), LynInt(P.GetInt('reply_children')),
+      LynStr('deleted'), LynBool(Deleted),
+      LynStr('hiddenReason'), P['hidden_reason'],
+      LynStr('isSolution'), LynBool(IsSol),
+      LynStr('isFirst'), LynBool(P.GetInt('number') = 1),
+      LynStr('own'), LynBool(Own),
+      LynStr('author'), LynObj([
+        LynStr('id'), LynInt(P.GetInt('user_id')),
+        LynStr('username'), LynStr(P.GetStr('username')),
+        LynStr('name'), LynStr(P.GetStr('display_name')),
+        LynStr('initials'), LynStr(InitialsStr(P.GetStr('display_name'))),
+        LynStr('hue'), LynInt(P.GetInt('hue')),
+        LynStr('role'), LynStr(P.GetStr('role')),
+        LynStr('trust'), LynInt(P.GetInt('trust_level')),
+        LynStr('reputation'), LynInt(P.GetInt('reputation')),
+        LynStr('postCount'), LynInt(P.GetInt('post_count')),
+        LynStr('joinedAt'), LynInt(P.GetInt('u_created')),
+        LynStr('suspended'), LynBool(P.GetInt('suspended_until', 0) > NowTs),
+        LynStr('flair'), FlairArr,
+        LynStr('isOp'), LynBool(P.GetInt('user_id') = Thread.GetInt('authorId'))
+      ])
+    ]));
+  end;
+end;
+
+function PostLocation(PostId: Int64): TLynVal;
+var
+  P: TLynVal;
+  Num, PageNum: Int64;
+begin
+  P := DbOne('SELECT thread_id, number FROM posts WHERE id = ?', [LynInt(PostId)]);
+  if P.IsNull then Exit(LynNull);
+  Num := P.GetInt('number');
+  PageNum := (Num + POSTS_PER_PAGE - 1) div POSTS_PER_PAGE;
+  if PageNum < 1 then PageNum := 1;
+  Result := LynObj([
+    LynStr('threadId'), LynInt(P.GetInt('thread_id')),
+    LynStr('number'), LynInt(Num),
+    LynStr('page'), LynInt(PageNum)
+  ]);
+end;
+
+{ --- Polls ----------------------------------------------------------------------- }
+
+function PollView(PollId, ViewerId: Int64): TLynVal;
+var
+  P, CntRows, OptRows, MyRows, CntMap, OptsArr, MyArr, R: TLynVal;
+  I: SizeInt;
+  Closed: Boolean;
+  Voters: Int64;
+begin
+  P := DbOne('SELECT * FROM polls WHERE id = ?', [LynInt(PollId)]);
+  if P.IsNull then ForumFail('Poll not found.', 404);
+  CntMap := LynObj;
+  CntRows := DbQuery('SELECT option_id, COUNT(*) AS n FROM poll_votes WHERE poll_id = ? GROUP BY option_id', [LynInt(PollId)]);
+  for I := 0 to CntRows.Len - 1 do
+    CntMap[IntToStr(CntRows.At[I].GetInt('option_id'))] := LynInt(CntRows.At[I].GetInt('n'));
+
+  Closed := (P.GetInt('closed') = 1) or ((not P['closes_at'].IsNull) and (P.GetInt('closes_at') <= UnixNow));
+  Voters := DbScalar('SELECT COUNT(DISTINCT user_id) FROM poll_votes WHERE poll_id = ?', [LynInt(PollId)]).AsInt(0);
+
+  OptRows := DbQuery('SELECT * FROM poll_options WHERE poll_id = ? ORDER BY position', [LynInt(PollId)]);
+  OptsArr := LynArr;
+  for I := 0 to OptRows.Len - 1 do
+  begin
+    R := OptRows.At[I];
+    OptsArr.Push(LynObj([
+      LynStr('id'), LynInt(R.GetInt('id')),
+      LynStr('label'), LynStr(R.GetStr('label')),
+      LynStr('votes'), LynInt(CntMap.GetInt(IntToStr(R.GetInt('id')), 0))
+    ]));
+  end;
+
+  MyArr := LynArr;
+  if ViewerId > 0 then
+  begin
+    MyRows := DbQuery('SELECT option_id FROM poll_votes WHERE poll_id = ? AND user_id = ?', [LynInt(PollId), LynInt(ViewerId)]);
+    for I := 0 to MyRows.Len - 1 do
+      MyArr.Push(LynInt(MyRows.At[I].GetInt('option_id')));
+  end;
+
+  Result := LynObj([
+    LynStr('id'), LynInt(P.GetInt('id')),
+    LynStr('question'), LynStr(P.GetStr('question')),
+    LynStr('multiple'), LynBool(P.GetInt('multiple') = 1),
+    LynStr('closed'), LynBool(Closed),
+    LynStr('closesAt'), P['closes_at'],
+    LynStr('voters'), LynInt(Voters),
+    LynStr('options'), OptsArr,
+    LynStr('myVotes'), MyArr
+  ]);
+end;
+
+function CastPollVote(const User: TLynVal; PollId: Int64; const OptionIds: TLynVal): TLynVal;
+var
+  Poll, Opts, ValidSet, CleanIds: TLynVal;
+  I: SizeInt;
+  Oid: Int64;
+  Seen: TStringList;
+begin
+  Poll := PollView(PollId, User.GetInt('id'));
+  if Poll.GetBool('closed') then ForumFail('This poll is closed.');
+  ValidSet := LynObj;
+  Opts := Poll['options'];
+  for I := 0 to Opts.Len - 1 do
+    ValidSet[IntToStr(Opts.At[I].GetInt('id'))] := LynBool(True);
+
+  CleanIds := LynArr;
+  Seen := TStringList.Create;
+  try
+    if OptionIds.Kind = lvArr then
+      for I := 0 to OptionIds.Len - 1 do
+      begin
+        Oid := OptionIds.At[I].AsInt(0);
+        if not ValidSet.Has(IntToStr(Oid)) then ForumFail('Unknown poll option.');
+        if Seen.IndexOf(IntToStr(Oid)) < 0 then
+        begin
+          Seen.Add(IntToStr(Oid));
+          CleanIds.Push(LynInt(Oid));
+        end;
+      end;
+  finally
+    Seen.Free;
+  end;
+
+  if (not Poll.GetBool('multiple')) and (CleanIds.Len > 1) then
+    ForumFail('Pick one option.');
+
+  LynDbInstance.BeginTx;
+  try
+    DbExec('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?', [LynInt(PollId), LynInt(User.GetInt('id'))]);
+    for I := 0 to CleanIds.Len - 1 do
+      DbExec('INSERT INTO poll_votes (poll_id, option_id, user_id) VALUES (?, ?, ?)',
+        [LynInt(PollId), CleanIds.At[I], LynInt(User.GetInt('id'))]);
+    LynDbInstance.CommitTx;
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+  Result := PollView(PollId, User.GetInt('id'));
+end;
+
+function SetPollClosed(const User: TLynVal; PollId: Int64; Closed: Boolean): TLynVal;
+var
+  OwnerId: Int64;
+begin
+  OwnerId := DbScalar('SELECT t.user_id FROM polls p JOIN threads t ON t.id = p.thread_id WHERE p.id = ?', [LynInt(PollId)]).AsInt(0);
+  if (OwnerId <> User.GetInt('id')) and (not IsStaff(User)) then
+    ForumFail('Only the thread''s author can close its poll.', 403);
+  DbExec('UPDATE polls SET closed = ?, closes_at = CASE WHEN ? = 0 THEN NULL ELSE closes_at END WHERE id = ?',
+    [LynInt(Ord(Closed)), LynInt(Ord(Closed)), LynInt(PollId)]);
+  Result := PollView(PollId, User.GetInt('id'));
+end;
+
+{ --- Reading & Live Pulse -------------------------------------------------------- }
+
+procedure MarkRead(UserId, ThreadId, Number: Int64);
+begin
+  DbExec(
+    'INSERT INTO thread_reads (user_id, thread_id, last_number) VALUES (?, ?, ?) ' +
+    'ON CONFLICT (user_id, thread_id) DO UPDATE SET last_number = MAX(last_number, excluded.last_number)',
+    [LynInt(UserId), LynInt(ThreadId), LynInt(Number)]
+  );
+  DbExec(
+    'UPDATE notifications SET read_at = ? WHERE user_id = ? AND thread_id = ? AND read_at IS NULL ' +
+    'AND post_id IN (SELECT id FROM posts WHERE thread_id = ? AND number <= ?)',
+    [LynInt(UnixNow), LynInt(UserId), LynInt(ThreadId), LynInt(ThreadId), LynInt(Number)]
+  );
+end;
+
+procedure RecordView(ThreadId: Int64; const Viewer: AnsiString);
+var
+  OwnerId, Views: Int64;
+begin
+  DbExec('INSERT OR IGNORE INTO thread_views (thread_id, viewer) VALUES (?, ?)', [LynInt(ThreadId), LynStr(Viewer)]);
+  if LynDbInstance.Changes > 0 then
+  begin
+    DbExec('UPDATE threads SET view_count = view_count + 1 WHERE id = ?', [LynInt(ThreadId)]);
+    RecomputeHot(ThreadId);
+    OwnerId := DbScalar('SELECT user_id FROM threads WHERE id = ?', [LynInt(ThreadId)]).AsInt(0);
+    Views := DbScalar('SELECT view_count FROM threads WHERE id = ?', [LynInt(ThreadId)]).AsInt(0);
+    if (OwnerId > 0) and (Views = 50) then AwardBadges(OwnerId);
+  end;
+end;
+
+function ThreadPulse(ThreadId, AfterNumber: Int64): TLynVal;
+var
+  Rows, Authors: TLynVal;
+  Seen: TStringList;
+  I: SizeInt;
+  LastNum: Int64;
+  DName: AnsiString;
+begin
+  Rows := DbQuery(
+    'SELECT p.number, u.username, u.display_name, u.hue FROM posts p JOIN users u ON u.id = p.user_id ' +
+    'WHERE p.thread_id = ? AND p.number > ? AND p.deleted_at IS NULL ORDER BY p.number',
+    [LynInt(ThreadId), LynInt(AfterNumber)]
+  );
+  Authors := LynArr;
+  Seen := TStringList.Create;
+  LastNum := AfterNumber;
+  try
+    for I := 0 to Rows.Len - 1 do
+    begin
+      LastNum := Rows.At[I].GetInt('number');
+      DName := Rows.At[I].GetStr('display_name');
+      if Seen.IndexOf(DName) < 0 then
+      begin
+        Seen.Add(DName);
+        Authors.Push(LynStr(DName));
+      end;
+    end;
+  finally
+    Seen.Free;
+  end;
+  Result := LynObj([
+    LynStr('count'), LynInt(Rows.Len),
+    LynStr('lastNumber'), LynInt(LastNum),
+    LynStr('authors'), Authors,
+    LynStr('checkedAt'), LynInt(UnixNow)
+  ]);
+end;
+
+{ --- Revisions & Word Diff ------------------------------------------------------- }
+
+function SplitDiffTokens(const S: AnsiString): TStringArray;
+var
+  I, J, N, Cnt: SizeInt;
+  IsWs: Boolean;
+begin
+  Result := nil;
+  Cnt := 0;
+  I := 1;
+  N := Length(S);
+  while I <= N do
+  begin
+    J := I;
+    IsWs := S[I] in [' ', #9, #13, #10];
+    if IsWs then
+      while (I <= N) and (S[I] in [' ', #9, #13, #10]) do Inc(I)
+    else
+      while (I <= N) and not (S[I] in [' ', #9, #13, #10]) do Inc(I);
+    SetLength(Result, Cnt + 1);
+    Result[Cnt] := Copy(S, J, I - J);
+    Inc(Cnt);
+  end;
+end;
+
+function WordDiff(const OldStr, NewStr: AnsiString): TLynVal;
+var
+  A, B: TStringArray;
+  Pre, Suf, AStart, BStart, AEnd, BEnd, N, M, I, J: SizeInt;
+  L: array of array of Integer;
+  PreText, SufText, RemOld, RemNew: AnsiString;
+  Ops: TLynVal;
+
+  procedure PushOp(const T, S: AnsiString);
+  var
+    Last: TLynVal;
+  begin
+    if S = '' then Exit;
+    if (Ops.Len > 0) and (Ops.At[Ops.Len - 1].GetStr('t') = T) then
+    begin
+      Last := Ops.At[Ops.Len - 1];
+      Last['s'] := LynStr(Last.GetStr('s') + S);
+      Ops.At[Ops.Len - 1] := Last;
+    end
+    else
+      Ops.Push(LynObj([LynStr('t'), LynStr(T), LynStr('s'), LynStr(S)]));
+  end;
+begin
+  Ops := LynArr;
+  A := SplitDiffTokens(OldStr);
+  B := SplitDiffTokens(NewStr);
+  AStart := 0; BStart := 0;
+  AEnd := Length(A) - 1; BEnd := Length(B) - 1;
+  PreText := '';
+  while (AStart <= AEnd) and (BStart <= BEnd) and (A[AStart] = B[BStart]) do
+  begin
+    PreText := PreText + A[AStart];
+    Inc(AStart); Inc(BStart);
+  end;
+  SufText := '';
+  while (AEnd >= AStart) and (BEnd >= BStart) and (A[AEnd] = B[BEnd]) do
+  begin
+    SufText := A[AEnd] + SufText;
+    Dec(AEnd); Dec(BEnd);
+  end;
+
+  PushOp('=', PreText);
+  N := AEnd - AStart + 1;
+  M := BEnd - BStart + 1;
+  if N < 0 then N := 0;
+  if M < 0 then M := 0;
+
+  if N * M > 100000 then
+  begin
+    RemOld := ''; for I := AStart to AEnd do RemOld := RemOld + A[I];
+    RemNew := ''; for J := BStart to BEnd do RemNew := RemNew + B[J];
+    PushOp('-', RemOld);
+    PushOp('+', RemNew);
+  end
+  else if (N > 0) or (M > 0) then
+  begin
+    SetLength(L, N + 1, M + 1);
+    for I := N - 1 downto 0 do
+      for J := M - 1 downto 0 do
+        if A[AStart + I] = B[BStart + J] then
+          L[I][J] := L[I + 1][J + 1] + 1
+        else if L[I + 1][J] >= L[I][J + 1] then
+          L[I][J] := L[I + 1][J]
+        else
+          L[I][J] := L[I][J + 1];
+
+    I := 0; J := 0;
+    while (I < N) and (J < M) do
+    begin
+      if A[AStart + I] = B[BStart + J] then
+      begin
+        PushOp('=', A[AStart + I]);
+        Inc(I); Inc(J);
+      end
+      else if L[I + 1][J] >= L[I][J + 1] then
+      begin
+        PushOp('-', A[AStart + I]);
+        Inc(I);
+      end
+      else
+      begin
+        PushOp('+', B[BStart + J]);
+        Inc(J);
+      end;
+    end;
+    while I < N do begin PushOp('-', A[AStart + I]); Inc(I); end;
+    while J < M do begin PushOp('+', B[BStart + J]); Inc(J); end;
+  end;
+  PushOp('=', SufText);
+  Result := Ops;
+  if Pre = -1 then ;
+  if Suf = -1 then ;
+end;
+
+function PostRevisions(PostId: Int64): TLynVal;
+var
+  Post, Revs, R: TLynVal;
+  Newer: AnsiString;
+  I: SizeInt;
+begin
+  Post := DbOne('SELECT body, edited_at, user_id FROM posts WHERE id = ?', [LynInt(PostId)]);
+  if Post.IsNull then ForumFail('Post not found.', 404);
+  Revs := DbQuery(
+    'SELECT r.*, u.display_name FROM post_revisions r JOIN users u ON u.id = r.editor_id WHERE post_id = ? ORDER BY r.id DESC',
+    [LynInt(PostId)]
+  );
+  Result := LynArr;
+  Newer := Post.GetStr('body');
+  for I := 0 to Revs.Len - 1 do
+  begin
+    R := Revs.At[I];
+    Result.Push(LynObj([
+      LynStr('editor'), LynStr(R.GetStr('display_name')),
+      LynStr('reason'), LynStr(R.GetStr('reason')),
+      LynStr('createdAt'), LynInt(R.GetInt('created_at')),
+      LynStr('when'), LynStr(FormatUtcShort(R.GetInt('created_at'))),
+      LynStr('ops'), WordDiff(R.GetStr('body'), Newer)
+    ]));
+    Newer := R.GetStr('body');
+  end;
+end;
+
+{ --- Flags & Moderation ---------------------------------------------------------- }
+
+function FlagPost(const User: TLynVal; PostId: Int64; const Reason, Detail: AnsiString): TLynVal;
+var
+  Post, Reporters: TLynVal;
+  Weight: Integer;
+  I: SizeInt;
+  Hidden: Boolean;
+begin
+  if not FlagReasons.Has(Reason) then ForumFail('Pick a reason.');
+  if (Reason = 'other') and (Trim(Detail) = '') then ForumFail('Tell the moderators what is wrong.');
+  if (User.GetInt('trust_level') < 1) and (not IsStaff(User)) then
+    ForumFail('Flagging unlocks at trust level 1 (after 3 posts).');
+  Post := DbOne('SELECT * FROM posts WHERE id = ?', [LynInt(PostId)]);
+  if Post.IsNull then ForumFail('Post not found.', 404);
+  if Post.GetInt('user_id') = User.GetInt('id') then ForumFail('You can''t flag your own post.');
+  if not DbOne('SELECT 1 AS x FROM reports WHERE post_id = ? AND reporter_id = ? AND status = ''open''',
+    [LynInt(PostId), LynInt(User.GetInt('id'))]).IsNull then
+    ForumFail('You already flagged this post. The moderators will look at it.');
+
+  LynDbInstance.BeginTx;
+  try
+    DbExec('INSERT INTO reports (post_id, reporter_id, reason, detail, created_at) VALUES (?, ?, ?, ?, ?)',
+      [LynInt(PostId), LynInt(User.GetInt('id')), LynStr(Reason), LynStr(Copy(Trim(Detail), 1, 500)), LynInt(UnixNow)]);
+    Reporters := DbQuery('SELECT u.* FROM reports r JOIN users u ON u.id = r.reporter_id WHERE r.post_id = ? AND r.status = ''open''', [LynInt(PostId)]);
+    Weight := 0;
+    for I := 0 to Reporters.Len - 1 do
+      Inc(Weight, FlagWeight(Reporters.At[I]));
+    Hidden := False;
+    if (Weight >= 3) and Post['hidden_reason'].IsNull then
+    begin
+      DbExec('UPDATE posts SET hidden_reason = ? WHERE id = ?',
+        [LynStr('Hidden after community flags (' + FlagReasonLabel(Reason) + ')'), LynInt(PostId)]);
+      IndexPost(PostId);
+      NotifyUser(Post.GetInt('user_id'), 'mod', 0, Post.GetInt('thread_id'), PostId,
+        'Your post was hidden after flags from the community. A moderator will review it.');
+      Hidden := True;
+    end;
+    LynDbInstance.CommitTx;
+    Result := LynObj([LynStr('hidden'), LynBool(Hidden)]);
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+end;
+
+function ReportQueue(const Status: AnsiString = 'open'): TLynVal;
+var
+  Rows, R, ReasonsArr: TLynVal;
+  Parts: TStringArray;
+  Seen: TStringList;
+  I, J: SizeInt;
+  NowTs: Int64;
+  Lbl, ReasonsText: AnsiString;
+begin
+  NowTs := UnixNow;
+  Rows := DbQuery(
+    'SELECT r.post_id, GROUP_CONCAT(r.id) AS ids, GROUP_CONCAT(r.reason) AS reasons, ' +
+    'GROUP_CONCAT(COALESCE(u.username, ''system''), '', '') AS reporters, ' +
+    'GROUP_CONCAT(NULLIF(r.detail, ''''), '' · '') AS details, MIN(r.created_at) AS first_at, COUNT(*) AS n, ' +
+    'MAX(r.resolution) AS resolution, MAX(r.resolved_at) AS resolved_at, MAX(m.display_name) AS resolver, ' +
+    'p.body, p.thread_id, p.number, p.hidden_reason, p.deleted_at, p.created_at AS posted_at, t.title, ' +
+    'a.id AS author_id, a.username AS a_username, a.display_name AS a_name, a.hue AS a_hue, a.trust_level AS a_trust, a.suspended_until AS a_susp, ' +
+    '(SELECT COUNT(*) FROM reports r2 JOIN posts p2 ON p2.id = r2.post_id WHERE p2.user_id = a.id AND r2.status = ''actioned'') AS a_strikes ' +
+    'FROM reports r JOIN posts p ON p.id = r.post_id JOIN threads t ON t.id = p.thread_id JOIN users a ON a.id = p.user_id ' +
+    'LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN users m ON m.id = r.resolved_by ' +
+    'WHERE r.status = ? GROUP BY r.post_id ORDER BY n DESC, first_at ASC LIMIT 100',
+    [LynStr(Status)]
+  );
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    R := Rows.At[I];
+    ReasonsArr := LynArr;
+    ReasonsText := '';
+    Seen := TStringList.Create;
+    try
+      Parts := SplitString(R.GetStr('reasons'), ',');
+      for J := 0 to High(Parts) do
+      begin
+        Lbl := FlagReasonLabel(Trim(Parts[J]));
+        if (Lbl <> '') and (Seen.IndexOf(Lbl) < 0) then
+        begin
+          Seen.Add(Lbl);
+          ReasonsArr.Push(LynStr(Lbl));
+          if ReasonsText <> '' then ReasonsText := ReasonsText + ', ';
+          ReasonsText := ReasonsText + Lbl;
+        end;
+      end;
+    finally
+      Seen.Free;
+    end;
+
+    Result.Push(LynObj([
+      LynStr('postId'), LynInt(R.GetInt('post_id')),
+      LynStr('threadId'), LynInt(R.GetInt('thread_id')),
+      LynStr('number'), LynInt(R.GetInt('number')),
+      LynStr('title'), LynStr(R.GetStr('title')),
+      LynStr('excerpt'), LynStr(ExcerptText(R.GetStr('body'), 400)),
+      LynStr('count'), LynInt(R.GetInt('n')),
+      LynStr('reasons'), ReasonsArr,
+      LynStr('reasonsText'), LynStr(ReasonsText),
+      LynStr('reporters'), LynStr(R.GetStr('reporters')),
+      LynStr('details'), LynStr(R.GetStr('details')),
+      LynStr('firstAt'), LynInt(R.GetInt('first_at')),
+      LynStr('firstWhen'), LynStr(AgoStr(R.GetInt('first_at'), NowTs)),
+      LynStr('postedAt'), LynInt(R.GetInt('posted_at')),
+      LynStr('hidden'), LynBool(not R['hidden_reason'].IsNull),
+      LynStr('deleted'), LynBool(not R['deleted_at'].IsNull),
+      LynStr('resolution'), LynStr(R.GetStr('resolution')),
+      LynStr('resolver'), LynStr(R.GetStr('resolver')),
+      LynStr('resolvedAt'), LynInt(R.GetInt('resolved_at', 0)),
+      LynStr('author'), LynObj([
+        LynStr('id'), LynInt(R.GetInt('author_id')),
+        LynStr('username'), LynStr(R.GetStr('a_username')),
+        LynStr('name'), LynStr(R.GetStr('a_name')),
+        LynStr('initials'), LynStr(InitialsStr(R.GetStr('a_name'))),
+        LynStr('hue'), LynInt(R.GetInt('a_hue')),
+        LynStr('trust'), LynInt(R.GetInt('a_trust')),
+        LynStr('suspended'), LynBool(R.GetInt('a_susp', 0) > NowTs),
+        LynStr('strikes'), LynInt(R.GetInt('a_strikes'))
+      ])
+    ]));
+  end;
+end;
+
+procedure ResolveFlags(const ModUser: TLynVal; PostId: Int64; const Action: AnsiString; const Note: AnsiString = '');
+var
+  Post: TLynVal;
+  Status, ResText, Suffix: AnsiString;
+begin
+  RequireStaff(ModUser);
+  Post := DbOne('SELECT * FROM posts WHERE id = ?', [LynInt(PostId)]);
+  if Post.IsNull then ForumFail('Post not found.', 404);
+  if Action = 'dismiss' then begin Status := 'dismissed'; ResText := 'Dismissed: post restored'; end
+  else if Action = 'hide' then begin Status := 'actioned'; ResText := 'Post kept hidden'; end
+  else if Action = 'delete' then begin Status := 'actioned'; ResText := 'Post deleted'; end
+  else ForumFail('Unknown action.');
+
+  if Note <> '' then ResText := ResText + ' — ' + Note;
+  if Note <> '' then Suffix := ': ' + Note else Suffix := '';
+
+  LynDbInstance.BeginTx;
+  try
+    DbExec('UPDATE reports SET status = ?, resolved_by = ?, resolved_at = ?, resolution = ? WHERE post_id = ? AND status = ''open''',
+      [LynStr(Status), LynInt(ModUser.GetInt('id')), LynInt(UnixNow), LynStr(ResText), LynInt(PostId)]);
+    if Action = 'dismiss' then
+      DbExec('UPDATE posts SET hidden_reason = NULL WHERE id = ?', [LynInt(PostId)])
+    else if Action = 'hide' then
+    begin
+      DbExec('UPDATE posts SET hidden_reason = ? WHERE id = ?', [LynStr('Hidden by a moderator' + Suffix), LynInt(PostId)]);
+      NotifyUser(Post.GetInt('user_id'), 'mod', ModUser.GetInt('id'), Post.GetInt('thread_id'), PostId, 'A moderator hid your post' + Suffix + '.');
+    end
+    else if Action = 'delete' then
+      DeletePost(ModUser, PostId, Note);
+    IndexPost(PostId);
+    ModLog(ModUser.GetInt('id'), 'flags_' + Action, 'post', PostId, Note);
+    LynDbInstance.CommitTx;
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+end;
+
+procedure SetPostHidden(const ModUser: TLynVal; PostId: Int64; Hidden: Boolean; const Reason: AnsiString = '');
+var
+  HVal: TLynVal;
+  Act: AnsiString;
+begin
+  RequireStaff(ModUser);
+  if Hidden then
+  begin
+    if Reason <> '' then HVal := LynStr(Reason) else HVal := LynStr('Hidden by a moderator');
+    Act := 'hide_post';
+  end
+  else
+  begin
+    HVal := LynNull;
+    Act := 'unhide_post';
+  end;
+  DbExec('UPDATE posts SET hidden_reason = ? WHERE id = ?', [HVal, LynInt(PostId)]);
+  IndexPost(PostId);
+  ModLog(ModUser.GetInt('id'), Act, 'post', PostId, Reason);
+end;
+
+function UpdateThread(const User: TLynVal; ThreadId: Int64; const Changes: TLynVal): TLynVal;
+var
+  T, ToCat: TLynVal;
+  Staff, Own: Boolean;
+  I: SizeInt;
+  K, LogStr, NewTitle: AnsiString;
+  P: TLynPair;
+  PostsCnt: Int64;
+begin
+  T := ThreadRow(ThreadId);
+  if T.IsNull then ForumFail('Thread not found.', 404);
+  Staff := IsStaff(User);
+  Own := T.GetInt('user_id') = User.GetInt('id');
+  if Changes.Kind <> lvObj then Exit(T);
+
+  for I := 0 to Changes.Len - 1 do
+  begin
+    P := LynPairAt(Changes, I);
+    K := P.Key;
+    if (not Staff) and not (((K = 'title') or (K = 'tags')) and Own and (T.GetInt('locked') = 0)) then
+      ForumFail('You can''t change that on this thread.', 403);
+  end;
+
+  LogStr := '';
+  LynDbInstance.BeginTx;
+  try
+    if Changes.Has('pinned') then
+    begin
+      DbExec('UPDATE threads SET pinned = ? WHERE id = ?', [LynInt(Ord(Changes.GetBool('pinned'))), LynInt(ThreadId)]);
+      if Changes.GetBool('pinned') then LogStr := LogStr + 'pinned, ' else LogStr := LogStr + 'unpinned, ';
+    end;
+    if Changes.Has('locked') then
+    begin
+      DbExec('UPDATE threads SET locked = ? WHERE id = ?', [LynInt(Ord(Changes.GetBool('locked'))), LynInt(ThreadId)]);
+      if Changes.GetBool('locked') then LogStr := LogStr + 'locked, ' else LogStr := LogStr + 'unlocked, ';
+    end;
+    if Changes.Has('categoryId') and (Changes.GetInt('categoryId') <> T.GetInt('category_id')) then
+    begin
+      ToCat := DbOne('SELECT * FROM categories WHERE id = ?', [LynInt(Changes.GetInt('categoryId'))]);
+      if ToCat.IsNull then ForumFail('Unknown category.');
+      PostsCnt := T.GetInt('reply_count') + 1;
+      DbExec('UPDATE threads SET category_id = ? WHERE id = ?', [LynInt(ToCat.GetInt('id')), LynInt(ThreadId)]);
+      DbExec('UPDATE categories SET thread_count = MAX(0, thread_count - 1), post_count = MAX(0, post_count - ?) WHERE id = ?',
+        [LynInt(PostsCnt), LynInt(T.GetInt('category_id'))]);
+      DbExec('UPDATE categories SET thread_count = thread_count + 1, post_count = post_count + ? WHERE id = ?',
+        [LynInt(PostsCnt), LynInt(ToCat.GetInt('id'))]);
+      LogStr := LogStr + 'moved to ' + ToCat.GetStr('name') + ', ';
+    end;
+    if Changes.Has('title') then
+    begin
+      NewTitle := Trim(Changes.GetStr('title'));
+      if (Length(NewTitle) < 10) or (Length(NewTitle) > 120) then
+        ForumFail('Titles are 10 to 120 characters.');
+      if NewTitle <> T.GetStr('title') then
+      begin
+        DbExec('UPDATE threads SET title = ? WHERE id = ?', [LynStr(NewTitle), LynInt(ThreadId)]);
+        IndexPost(T.GetInt('first_post_id'));
+        LogStr := LogStr + 'retitled from "' + T.GetStr('title') + '", ';
+      end;
+    end;
+    if Changes.Has('tags') then
+    begin
+      SetThreadTags(ThreadId, NormalizeTags(Changes['tags']));
+      LogStr := LogStr + 'retagged, ';
+    end;
+    if (LogStr <> '') and Staff and (not Own) then
+    begin
+      SetLength(LogStr, Length(LogStr) - 2);
+      ModLog(User.GetInt('id'), 'update_thread', 'thread', ThreadId, LogStr);
+    end;
+    LynDbInstance.CommitTx;
+    Result := ThreadRow(ThreadId);
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+end;
+
+procedure SuspendUser(const ModUser: TLynVal; UserId: Int64; Days: Integer; const Reason: AnsiString);
+var
+  U: TLynVal;
+  UntilTs: Int64;
+  Act, Detail, Msg: AnsiString;
+begin
+  RequireStaff(ModUser);
+  U := UserById(UserId);
+  if U.IsNull then ForumFail('User not found.', 404);
+  if IsStaff(U) and (ModUser.GetStr('role') <> 'admin') then
+    ForumFail('Only an admin can suspend staff.', 403);
+  if U.GetInt('id') = ModUser.GetInt('id') then
+    ForumFail('You can''t suspend yourself.');
+  if Days > 0 then
+  begin
+    UntilTs := UnixNow + Int64(Days) * 86400;
+    Act := 'suspend';
+    Detail := IntToStr(Days) + ' days: ' + Trim(Reason);
+    Msg := 'Your account is suspended for ' + IntToStr(Days) + ' days: ' + Trim(Reason);
+  end
+  else
+  begin
+    UntilTs := 0;
+    Act := 'unsuspend';
+    Detail := '';
+    Msg := 'Your suspension was lifted.';
+  end;
+  DbExec('UPDATE users SET suspended_until = ?, suspend_reason = ? WHERE id = ?',
+    [LynInt(UntilTs), LynStr(StrUtils.IfThen(Days > 0, Trim(Reason), '')), LynInt(UserId)]);
+  ModLog(ModUser.GetInt('id'), Act, 'user', UserId, Detail);
+  NotifyUser(UserId, 'mod', ModUser.GetInt('id'), 0, 0, Msg);
+end;
+
+procedure SetUserRole(const AdminUser: TLynVal; UserId: Int64; const Role: AnsiString);
+begin
+  if AdminUser.GetStr('role') <> 'admin' then
+    ForumFail('Only admins can change roles.', 403);
+  if (Role <> 'admin') and (Role <> 'moderator') and (Role <> 'member') then
+    ForumFail('Unknown role.');
+  if AdminUser.GetInt('id') = UserId then
+    ForumFail('Ask another admin to change your own role.');
+  DbExec('UPDATE users SET role = ? WHERE id = ?', [LynStr(Role), LynInt(UserId)]);
+  RefreshTrust(UserId);
+  ModLog(AdminUser.GetInt('id'), 'set_role', 'user', UserId, Role);
+end;
+
+function ModLogList(LimitCnt: Integer = 80): TLynVal;
+var
+  Rows, R: TLynVal;
+  I: SizeInt;
+  TType, Href, Lbl: AnsiString;
+  Tid: Int64;
+begin
+  Rows := DbQuery(
+    'SELECT l.*, a.display_name AS actor, CASE WHEN l.target_type = ''user'' THEN (SELECT username FROM users WHERE id = l.target_id) END AS target_username ' +
+    'FROM mod_log l LEFT JOIN users a ON a.id = l.actor_id ORDER BY l.id DESC LIMIT ?',
+    [LynInt(LimitCnt)]
+  );
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    R := Rows.At[I];
+    TType := R.GetStr('target_type');
+    Tid := R.GetInt('target_id');
+    if TType = 'post' then begin Href := '/p/' + IntToStr(Tid); Lbl := 'post #' + IntToStr(Tid); end
+    else if TType = 'thread' then begin Href := '/t/' + IntToStr(Tid); Lbl := 'thread #' + IntToStr(Tid); end
+    else if TType = 'user' then begin Href := '/u/' + LowerCase(R.GetStr('target_username')); Lbl := '@' + R.GetStr('target_username', '?'); end
+    else begin Href := '#'; Lbl := TType + ' #' + IntToStr(Tid); end;
+
+    Result.Push(LynObj([
+      LynStr('id'), LynInt(R.GetInt('id')),
+      LynStr('actor'), LynStr(R.GetStr('actor', 'system')),
+      LynStr('action'), LynStr(StringReplace(R.GetStr('action'), '_', ' ', [rfReplaceAll])),
+      LynStr('targetType'), LynStr(TType),
+      LynStr('targetId'), LynInt(Tid),
+      LynStr('href'), LynStr(Href),
+      LynStr('targetLabel'), LynStr(Lbl),
+      LynStr('detail'), LynStr(R.GetStr('detail')),
+      LynStr('createdAt'), LynInt(R.GetInt('created_at'))
+    ]));
+  end;
+end;
+
+function AdminUserList(const Q: AnsiString = ''; const Sort: AnsiString = 'recent'): TLynVal;
+var
+  OrderSql, Pat: AnsiString;
+  Rows, U: TLynVal;
+  I: SizeInt;
+  NowTs: Int64;
+begin
+  if Sort = 'reputation' then OrderSql := 'reputation DESC'
+  else if Sort = 'posts' then OrderSql := 'post_count DESC'
+  else if Sort = 'flags' then OrderSql := 'flags DESC, created_at DESC'
+  else OrderSql := 'created_at DESC';
+
+  Pat := '%' + Q + '%';
+  NowTs := UnixNow;
+  Rows := DbQuery(
+    'SELECT u.*, (SELECT COUNT(*) FROM reports r JOIN posts p ON p.id = r.post_id WHERE p.user_id = u.id) AS flags ' +
+    'FROM users u WHERE u.username LIKE ? OR u.display_name LIKE ? OR u.email LIKE ? ORDER BY ' + OrderSql + ' LIMIT 60',
+    [LynStr(Pat), LynStr(Pat), LynStr(Pat)]
+  );
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    U := PublicUser(Rows.At[I]);
+    U['email'] := LynStr(Rows.At[I].GetStr('email'));
+    U['flags'] := LynInt(Rows.At[I].GetInt('flags'));
+    U['suspendReason'] := LynStr(Rows.At[I].GetStr('suspend_reason'));
+    U['joinedWhen'] := LynStr(AgoStr(Rows.At[I].GetInt('created_at'), NowTs));
+    U['isSuspended'] := LynBool(Rows.At[I].GetInt('suspended_until', 0) > NowTs);
+    Result.Push(U);
+  end;
+end;
+
+function ModDashboardCounts: TLynVal;
+begin
+  Result := LynObj([
+    LynStr('openFlags'), LynInt(DbScalar('SELECT COUNT(DISTINCT post_id) FROM reports WHERE status = ''open''').AsInt(0)),
+    LynStr('hiddenPosts'), LynInt(DbScalar('SELECT COUNT(*) FROM posts WHERE hidden_reason IS NOT NULL AND deleted_at IS NULL').AsInt(0)),
+    LynStr('suspended'), LynInt(DbScalar('SELECT COUNT(*) FROM users WHERE suspended_until > ?', [LynInt(UnixNow)]).AsInt(0)),
+    LynStr('newUsers'), LynInt(DbScalar('SELECT COUNT(*) FROM users WHERE created_at >= ?', [LynInt(UnixNow - 7 * 86400)]).AsInt(0)),
+    LynStr('actions7d'), LynInt(DbScalar('SELECT COUNT(*) FROM mod_log WHERE created_at >= ?', [LynInt(UnixNow - 7 * 86400)]).AsInt(0))
+  ]);
+end;
+
+function PostVolume(Days: Integer = 30): TLynVal;
+var
+  StartTs: Int64;
+  Rows: TLynVal;
+  Counts: array of Int64;
+  I, D: Integer;
+begin
+  StartTs := UnixNow - Int64(Days) * 86400;
+  SetLength(Counts, Days);
+  for I := 0 to Days - 1 do Counts[I] := 0;
+  Rows := DbQuery(
+    'SELECT (created_at - ?) / 86400 AS d, COUNT(*) AS n FROM posts WHERE created_at >= ? GROUP BY d',
+    [LynInt(StartTs), LynInt(StartTs)]
+  );
+  for I := 0 to Rows.Len - 1 do
+  begin
+    D := Integer(Rows.At[I].GetInt('d'));
+    if (D >= 0) and (D < Days) then Counts[D] := Rows.At[I].GetInt('n');
+  end;
+  Result := LynArr;
+  for I := 0 to Days - 1 do Result.Push(LynInt(Counts[I]));
+end;
+
+{ --- Tags, Stats, Profiles ------------------------------------------------------- }
+
+function AllTags(const Viewer: TLynVal): TLynVal;
+var
+  Visible, Rows, T: TLynVal;
+  Params: TLynValArray;
+  I: SizeInt;
+begin
+  Result := LynArr;
+  Visible := VisibleCategoryIds(Viewer);
+  if Visible.Len = 0 then Exit;
+  SetLength(Params, Visible.Len + 1);
+  Params[0] := LynInt(UnixNow - 14 * 86400);
+  for I := 0 to Visible.Len - 1 do Params[I + 1] := Visible.At[I];
+  Rows := DbQuery(
+    'SELECT g.name, g.description, COUNT(t.id) AS n, SUM(CASE WHEN t.created_at >= ? THEN 1 ELSE 0 END) AS recent ' +
+    'FROM tags g JOIN thread_tags tt ON tt.tag_id = g.id JOIN threads t ON t.id = tt.thread_id ' +
+    'WHERE t.deleted_at IS NULL AND t.category_id IN (' + SqlMarks(Visible.Len) + ') ' +
+    'GROUP BY g.id ORDER BY n DESC, g.name',
+    Params
+  );
+  for I := 0 to Rows.Len - 1 do
+  begin
+    T := Rows.At[I];
+    Result.Push(LynObj([
+      LynStr('name'), LynStr(T.GetStr('name')),
+      LynStr('description'), LynStr(T.GetStr('description')),
+      LynStr('count'), LynInt(T.GetInt('n')),
+      LynStr('recent'), LynInt(T.GetInt('recent'))
+    ]));
+  end;
+end;
+
+function TrendingTags(const Viewer: TLynVal; LimitCnt: Integer = 10): TLynVal;
+var
+  Tags, Tmp: TLynVal;
+  I, J: SizeInt;
+  A, B: TLynVal;
+begin
+  Tags := AllTags(Viewer);
+  for I := 0 to Tags.Len - 2 do
+    for J := I + 1 to Tags.Len - 1 do
+    begin
+      A := Tags.At[I]; B := Tags.At[J];
+      if (B.GetInt('recent') > A.GetInt('recent')) or
+         ((B.GetInt('recent') = A.GetInt('recent')) and (B.GetInt('count') > A.GetInt('count'))) then
+      begin
+        Tmp := A; Tags.At[I] := B; Tags.At[J] := Tmp;
+      end;
+    end;
+  Result := LynArr;
+  for I := 0 to Tags.Len - 1 do
+  begin
+    if I >= LimitCnt then Break;
+    Result.Push(Tags.At[I]);
+  end;
+end;
+
+function ForumStats: TLynVal;
+var
+  Newest, NewestRef: TLynVal;
+begin
+  Newest := DbOne('SELECT username, display_name, hue FROM users ORDER BY created_at DESC, id DESC LIMIT 1');
+  if not Newest.IsNull then
+    NewestRef := UserRef(Newest.GetStr('username'), Newest.GetStr('display_name'), Newest.GetInt('hue'))
+  else
+    NewestRef := LynNull;
+  Result := LynObj([
+    LynStr('users'), LynInt(DbScalar('SELECT COUNT(*) FROM users').AsInt(0)),
+    LynStr('threads'), LynInt(DbScalar('SELECT COUNT(*) FROM threads WHERE deleted_at IS NULL').AsInt(0)),
+    LynStr('posts'), LynInt(DbScalar('SELECT COUNT(*) FROM posts WHERE deleted_at IS NULL').AsInt(0)),
+    LynStr('solved'), LynInt(DbScalar('SELECT COUNT(*) FROM threads WHERE solved_post_id IS NOT NULL AND deleted_at IS NULL').AsInt(0)),
+    LynStr('online'), LynInt(DbScalar('SELECT COUNT(*) FROM users WHERE last_seen_at >= ?', [LynInt(UnixNow - 900)]).AsInt(0)),
+    LynStr('postsToday'), LynInt(DbScalar('SELECT COUNT(*) FROM posts WHERE created_at >= ? AND deleted_at IS NULL', [LynInt(UnixNow - 86400)]).AsInt(0)),
+    LynStr('newest'), NewestRef
+  ]);
+end;
+
+function UserPosts(UserId: Int64; const Viewer: TLynVal; const Sort: AnsiString = 'new'; LimitCnt: Integer = 20): TLynVal;
+var
+  Visible, Rows, P: TLynVal;
+  OrderSql: AnsiString;
+  Params: TLynValArray;
+  I: SizeInt;
+begin
+  Result := LynArr;
+  Visible := VisibleCategoryIds(Viewer);
+  if Visible.Len = 0 then Exit;
+  if Sort = 'top' then OrderSql := 'p.score DESC, p.created_at DESC'
+  else OrderSql := 'p.created_at DESC';
+  SetLength(Params, Visible.Len + 2);
+  Params[0] := LynInt(UserId);
+  for I := 0 to Visible.Len - 1 do Params[I + 1] := Visible.At[I];
+  Params[Visible.Len + 1] := LynInt(LimitCnt);
+
+  Rows := DbQuery(
+    'SELECT p.*, t.title, t.solved_post_id, c.name AS c_name, c.color AS c_color, c.slug AS c_slug ' +
+    'FROM posts p JOIN threads t ON t.id = p.thread_id JOIN categories c ON c.id = t.category_id ' +
+    'WHERE p.user_id = ? AND p.deleted_at IS NULL AND p.hidden_reason IS NULL AND t.deleted_at IS NULL ' +
+    'AND t.category_id IN (' + SqlMarks(Visible.Len) + ') ORDER BY ' + OrderSql + ' LIMIT ?',
+    Params
+  );
+  for I := 0 to Rows.Len - 1 do
+  begin
+    P := Rows.At[I];
+    Result.Push(LynObj([
+      LynStr('id'), LynInt(P.GetInt('id')),
+      LynStr('threadId'), LynInt(P.GetInt('thread_id')),
+      LynStr('title'), LynStr(P.GetStr('title')),
+      LynStr('number'), LynInt(P.GetInt('number')),
+      LynStr('excerpt'), LynStr(ExcerptText(P.GetStr('body'), 240)),
+      LynStr('score'), LynInt(P.GetInt('score')),
+      LynStr('createdAt'), LynInt(P.GetInt('created_at')),
+      LynStr('isSolution'), LynBool((not P['solved_post_id'].IsNull) and (P.GetInt('solved_post_id') = P.GetInt('id'))),
+      LynStr('category'), LynObj([
+        LynStr('name'), LynStr(P.GetStr('c_name')),
+        LynStr('color'), LynStr(P.GetStr('c_color')),
+        LynStr('slug'), LynStr(P.GetStr('c_slug'))
+      ])
+    ]));
+  end;
+end;
+
+function UserTopTags(UserId: Int64; LimitCnt: Integer = 8): TLynVal;
+var
+  Rows, R: TLynVal;
+  I: SizeInt;
+begin
+  Rows := DbQuery(
+    'SELECT g.name, COUNT(*) AS n, SUM(p.score) AS s FROM posts p JOIN thread_tags tt ON tt.thread_id = p.thread_id JOIN tags g ON g.id = tt.tag_id ' +
+    'WHERE p.user_id = ? AND p.deleted_at IS NULL GROUP BY g.id ORDER BY s DESC, n DESC LIMIT ?',
+    [LynInt(UserId), LynInt(LimitCnt)]
+  );
+  Result := LynArr;
+  for I := 0 to Rows.Len - 1 do
+  begin
+    R := Rows.At[I];
+    Result.Push(LynObj([
+      LynStr('name'), LynStr(R.GetStr('name')),
+      LynStr('posts'), LynInt(R.GetInt('n')),
+      LynStr('score'), LynInt(R.GetInt('s'))
+    ]));
+  end;
+end;
+
+function PostingGrid(UserId: Int64): TLynVal;
+var
+  Grid: array[0..6, 0..23] of Int64;
+  Rows, RowArr: TLynVal;
+  D, H: Integer;
+  I: SizeInt;
+begin
+  for D := 0 to 6 do
+    for H := 0 to 23 do Grid[D, H] := 0;
+  Rows := DbQuery(
+    'SELECT CAST(strftime(''%w'', created_at, ''unixepoch'') AS INTEGER) AS d, ' +
+    'CAST(strftime(''%H'', created_at, ''unixepoch'') AS INTEGER) AS h, COUNT(*) AS n ' +
+    'FROM posts WHERE user_id = ? AND created_at >= ? AND deleted_at IS NULL GROUP BY d, h',
+    [LynInt(UserId), LynInt(UnixNow - 120 * 86400)]
+  );
+  for I := 0 to Rows.Len - 1 do
+  begin
+    D := Integer(Rows.At[I].GetInt('d'));
+    H := Integer(Rows.At[I].GetInt('h'));
+    if (D >= 0) and (D <= 6) and (H >= 0) and (H <= 23) then
+      Grid[D, H] := Rows.At[I].GetInt('n');
+  end;
+  Result := LynArr;
+  for D := 0 to 6 do
+  begin
+    RowArr := LynArr;
+    for H := 0 to 23 do RowArr.Push(LynInt(Grid[D, H]));
+    Result.Push(RowArr);
+  end;
+end;

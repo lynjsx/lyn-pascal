@@ -1,0 +1,479 @@
+// @Unit('forum_composer')
+uses forum_format, forum_actions_posts;
+
+// @Component
+function Composer(props: TLynVal): TLynNode;
+var
+  threadId, trust, title, draftKey: TLynVal;
+  body, replyTo, tab, busy, error, mentions, mentionAt, mentionTimer, restorable: TLynVal;
+begin
+  threadId := props['threadId'];
+  trust := props['trust'];
+  title := props['title'];
+  draftKey := LynStr('agora:draft:' + props.GetStr('threadId'));
+
+  body := context('draft', LynStr(''));
+  replyTo := context('replyTo', LynObj([LynStr('id'), LynInt(0), LynStr('number'), LynInt(0), LynStr('username'), LynStr('')]));
+  tab := state('write');
+  busy := state(False);
+  error := state('');
+  mentions := state(LynArr);
+  mentionAt := state(-1);
+  mentionTimer := state(0);
+  restorable := state('');
+
+  Result := (
+    <form
+      class="composer"
+      id="reply"
+      onSubmit={procedure(e) begin
+        e.preventDefault();
+        busy := true;
+        error := '';
+        try begin
+          let r := replyToThread(threadId, body, replyTo['id']);
+          localStorage.removeItem(draftKey);
+          body := '';
+          replyTo := { id: 0, number: 0, username: '' };
+          tab := 'write';
+          navigate(r['url']);
+        end catch(ex) begin
+          error := ex.message;
+        end;
+        busy := false;
+      end}
+    >
+      <div class="composer-head">
+        <h2 class="composer-title">Reply to “{title}”</h2>
+        {(replyTo['id'] > 0) ? (
+          <span class="replying-to">
+            ↩ replying to @{replyTo['username']} #{replyTo['number']}
+            <button
+              type="button"
+              class="link-btn"
+              aria-label="Reply to the thread instead"
+              onClick={procedure begin replyTo := { id: 0, number: 0, username: '' }; end}
+            >✕</button>
+          </span>
+        ) : null}
+      </div>
+
+      {(restorable <> '') ? (
+        <div class="flash flash-info">
+          You have an unsent draft here.
+          <button type="button" class="link-btn" onClick={procedure begin body := restorable; restorable := ''; end}>Restore it</button>
+          <button type="button" class="link-btn" onClick={procedure begin localStorage.removeItem(draftKey); restorable := ''; end}>Discard</button>
+        </div>
+      ) : null}
+
+      <div class="editor">
+        <div class="editor-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected={if tab = 'write' then 'true' else 'false'} class={if tab = 'write' then 'tab on' else 'tab'} onClick={procedure begin tab := 'write'; end}>Write</button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={if tab = 'preview' then 'true' else 'false'}
+            class={if tab = 'preview' then 'tab on' else 'tab'}
+            onClick={procedure begin
+              tab := 'preview';
+              let pv := document.getElementById('composer-preview');
+              if pv then begin
+                pv.innerHTML := '<p class="muted">Rendering…</p>';
+                pv.innerHTML := previewMarkdown(body);
+              end;
+            end}
+          >Preview</button>
+          <div class="toolbar" role="toolbar" aria-label="Formatting" hidden={tab <> 'write'}>
+            <button type="button" title="Bold" onClick={procedure begin let ta := document.getElementById('composer-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := 'bold text'; end; body := body.slice(0, s1) + '**' + sel + '**' + body.slice(s2); end}><b>B</b></button>
+            <button type="button" title="Italic" onClick={procedure begin let ta := document.getElementById('composer-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := 'italic text'; end; body := body.slice(0, s1) + '*' + sel + '*' + body.slice(s2); end}><i>I</i></button>
+            <button type="button" title="Strikethrough" onClick={procedure begin let ta := document.getElementById('composer-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := 'struck'; end; body := body.slice(0, s1) + '~~' + sel + '~~' + body.slice(s2); end}><s>S</s></button>
+            <button type="button" title="Inline code" onClick={procedure begin let ta := document.getElementById('composer-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := 'code'; end; body := body.slice(0, s1) + '`' + sel + '`' + body.slice(s2); end}>{'</>'}</button>
+            <button type="button" title="Code block" onClick={procedure begin let ta := document.getElementById('composer-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := '// code'; end; body := body.slice(0, s1) + "\n```pascal\n" + sel + "\n```\n" + body.slice(s2); end}>{'{ }'}</button>
+            <button type="button" title="Link" onClick={procedure begin let ta := document.getElementById('composer-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := 'link text'; end; body := body.slice(0, s1) + '[' + sel + '](https://)' + body.slice(s2); end}>🔗</button>
+            <button type="button" title="Quote" onClick={procedure begin let ta := document.getElementById('composer-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); body := body.slice(0, s1) + '> ' + sel.split("\n").join("\n> ") + body.slice(s2); end}>❝</button>
+            <button type="button" title="Bulleted list" onClick={procedure begin let ta := document.getElementById('composer-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); body := body.slice(0, s1) + '- ' + sel.split("\n").join("\n- ") + body.slice(s2); end}>•</button>
+            <button type="button" title="Spoiler" onClick={procedure begin let ta := document.getElementById('composer-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := 'hidden text'; end; body := body.slice(0, s1) + '||' + sel + '||' + body.slice(s2); end}>▒</button>
+          </div>
+        </div>
+
+        <div class="editor-surface" hidden={tab <> 'write'}>
+          <label class="sr-only" for="composer-body">Your reply</label>
+          <textarea
+            id="composer-body"
+            class="editor-textarea"
+            rows="7"
+            placeholder="Write a reply… Markdown works. @ to mention, Ctrl+Enter to send."
+            value={body}
+            onFocus={procedure begin
+              if (body = '') and (restorable = '') then begin
+                let saved := localStorage.getItem(draftKey);
+                if (saved <> null) and (saved <> '') then begin
+                  restorable := saved;
+                end;
+              end;
+            end}
+            onInput={procedure(e) begin
+              body := e.target.value;
+              localStorage.setItem(draftKey, body);
+              let caret := e.target.selectionStart;
+              let before := body.slice(0, caret);
+              let atIdx := before.lastIndexOf('@');
+              clearTimeout(mentionTimer);
+              if (atIdx >= 0) and (21 > (caret - atIdx)) then begin
+                let tok := before.slice(atIdx + 1);
+                let prevCh := '';
+                if atIdx > 0 then begin prevCh := before.slice(atIdx - 1, atIdx); end;
+                if ((prevCh = '') or (prevCh = ' ') or (prevCh = "\n") or (prevCh = '(')) and (not containsStr(tok, ' ')) and (not containsStr(tok, "\n")) then begin
+                  mentionTimer := setTimeout(() => begin
+                    mentions := mentionSuggestions(tok);
+                    mentionAt := 0;
+                  end, 150);
+                end else begin
+                  mentions := [];
+                end;
+              end else begin
+                mentions := [];
+              end;
+            end}
+            onKeyDown={procedure(e) begin
+              if (count(mentions) > 0) and ((e.key = 'ArrowDown') or (e.key = 'ArrowUp')) then begin
+                e.preventDefault();
+                if e.key = 'ArrowDown' then begin
+                  mentionAt := min(count(mentions) - 1, mentionAt + 1);
+                end else begin
+                  mentionAt := max(0, mentionAt - 1);
+                end;
+              end else if (count(mentions) > 0) and ((e.key = 'Enter') or (e.key = 'Tab')) then begin
+                e.preventDefault();
+                let caret := e.target.selectionStart;
+                let before := body.slice(0, caret);
+                let idx := before.lastIndexOf('@');
+                if idx >= 0 then begin
+                  body := body.slice(0, idx) + '@' + mentions[mentionAt]['username'] + ' ' + body.slice(caret);
+                end;
+                mentions := [];
+              end else if (count(mentions) > 0) and (e.key = 'Escape') then begin
+                mentions := [];
+              end else if (e.ctrlKey or e.metaKey) and (e.key = 'Enter') then begin
+                e.preventDefault();
+                let btn := document.getElementById('composer-submit');
+                if btn then begin btn.click(); end;
+              end;
+            end}
+          ></textarea>
+          {(count(mentions) > 0) ? (
+            <ul class="mention-list" role="listbox" aria-label="People">
+              {map(mentions, (m, i) =>
+                <li
+                  role="option"
+                  aria-selected={(i = mentionAt) ? 'true' : 'false'}
+                  class={(i = mentionAt) ? 'active' : ''}
+                  onMouseDown={procedure(e) begin
+                    e.preventDefault();
+                    let ta := document.getElementById('composer-body');
+                    let caret := ta.selectionStart;
+                    let before := body.slice(0, caret);
+                    let idx := before.lastIndexOf('@');
+                    if idx >= 0 then begin
+                      body := body.slice(0, idx) + '@' + m['username'] + ' ' + body.slice(caret);
+                    end;
+                    mentions := [];
+                  end}
+                >
+                  <span class="avatar avatar-xs" style={'--h: ' + str(m['hue'])}>{m['initials']}</span>
+                  <strong>@{m['username']}</strong> <span class="muted">{m['name']}</span>
+                </li>
+              )}
+            </ul>
+          ) : null}
+        </div>
+        <div id="composer-preview" class="editor-preview md" hidden={tab <> 'preview'} aria-live="polite"></div>
+      </div>
+
+      {(error <> '') ? (<div class="flash flash-danger" role="alert">{error}</div>) : null}
+
+      <div class="composer-foot">
+        <span class={if count(body) > 19000 then 'counter warn' else 'counter'}>{count(body)} / 20000</span>
+        {(trust = 0) ? (<span class="hint">New members wait 30 s between posts and can add 2 links.</span>) : null}
+        <span class="spacer"></span>
+        {(body <> '') ? (
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            onClick={procedure begin
+              if confirm('Discard this reply?') then begin
+                body := '';
+                localStorage.removeItem(draftKey);
+                replyTo := { id: 0, number: 0, username: '' };
+              end;
+            end}
+          >Discard</button>
+        ) : null}
+        <button id="composer-submit" type="submit" class="btn btn-primary" disabled={busy or (not (count(trimStr(body)) >= 8))}>
+          {if busy then 'Posting…' else 'Post reply'}
+        </button>
+      </div>
+    </form>
+  );
+end;
+
+// @Component
+function NewThreadForm(props: TLynVal): TLynNode;
+var
+  categories, trust, knownTags: TLynVal;
+  title, categoryId, tags, tagInput, body, tab, similar, simTimer, pollOn, pollQ, opts, optCount, pollMultiple, pollDays, error, busy, restorable: TLynVal;
+begin
+  categories := props['categories'];
+  trust := props['trust'];
+  knownTags := props['knownTags'];
+
+  title := state('');
+  categoryId := state(props['initialCategory']);
+  tags := state(LynArr);
+  tagInput := state('');
+  body := state('');
+  tab := state('write');
+  similar := state(LynArr);
+  simTimer := state(0);
+  pollOn := state(False);
+  pollQ := state('');
+  opts := state(LynArr([LynStr(''), LynStr(''), LynStr(''), LynStr(''), LynStr(''), LynStr('')]));
+  optCount := state(2);
+  pollMultiple := state(False);
+  pollDays := state(0);
+  error := state('');
+  busy := state(False);
+  restorable := state(False);
+
+  Result := (
+    <form
+      class="new-thread"
+      onSubmit={procedure(e) begin
+        e.preventDefault();
+        busy := true;
+        error := '';
+        try begin
+          let url := startThread(categoryId, title, body, tags, {
+            enabled: pollOn,
+            question: pollQ,
+            options: slice(opts, 0, optCount),
+            multiple: pollMultiple,
+            days: pollDays
+          });
+          localStorage.removeItem('agora:draft:new');
+          navigate(url);
+        end catch(ex) begin
+          error := ex.message;
+          busy := false;
+        end;
+      end}
+    >
+      {restorable ? (
+        <div class="flash flash-info">
+          You have an unsent thread draft.
+          <button
+            type="button"
+            class="link-btn"
+            onClick={procedure begin
+              let d := json_decode(str(localStorage.getItem('agora:draft:new')), {});
+              title := coalesce(d['title'], '');
+              body := coalesce(d['body'], '');
+              restorable := false;
+            end}
+          >Restore it</button>
+          <button type="button" class="link-btn" onClick={procedure begin localStorage.removeItem('agora:draft:new'); restorable := false; end}>Discard</button>
+        </div>
+      ) : null}
+
+      <div class="field">
+        <label for="nt-title">Title</label>
+        <input
+          id="nt-title"
+          class="input input-lg"
+          maxlength="120"
+          placeholder="What is your question or topic? Be specific."
+          value={title}
+          onFocus={procedure begin
+            if (title = '') and (body = '') then begin
+              let saved := localStorage.getItem('agora:draft:new');
+              restorable := (saved <> null) and (saved <> '');
+            end;
+          end}
+          onInput={procedure(e) begin
+            title := e.target.value;
+            localStorage.setItem('agora:draft:new', json_encode({ title: title, body: body }));
+            clearTimeout(simTimer);
+            let typed := title;
+            simTimer := setTimeout(() => begin
+              let found := similarTo(typed);
+              if typed = title then begin similar := found; end;
+            end, 350);
+          end}
+        />
+        <div class="field-foot">
+          <span class={if (count(trimStr(title)) > 0) and (not (count(trimStr(title)) >= 10)) then 'hint warn' else 'hint'}>
+            {if (count(trimStr(title)) > 0) and (not (count(trimStr(title)) >= 10)) then 'At least 10 characters' else 'A good title is a question someone would search for.'}
+          </span>
+          <span class="counter">{count(trimStr(title))} / 120</span>
+        </div>
+        {(count(similar) > 0) ? (
+          <div class="similar">
+            <div class="similar-head">Similar threads. Your answer may already be here:</div>
+            <ul>
+              {map(similar, sim =>
+                <li>
+                  <a href={'/t/' + str(sim['id'])} target="_blank">{sim['title']}</a>{' '}
+                  <span class="muted">{sim['replies']} replies{sim['solved'] ? ' · ✓ solved' : ''}</span>
+                </li>
+              )}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="nt-cat">Category</label>
+          <select id="nt-cat" class="input" value={str(categoryId)} onChange={procedure(e) begin categoryId := strToIntDef(e.target.value, 0); end}>
+            <option value="0">Choose a category…</option>
+            {map(categories, c =>
+              <option value={c['id']} disabled={not c['allowed']}>
+                {c['label']}{if c['allowed'] then '' else ' (trust level ' + str(c['minTrust']) + ')'}
+              </option>
+            )}
+          </select>
+          {some(categories, c => (c['id'] = categoryId) and truthy(c['qa'])) ? (
+            <div class="hint">Question category: you can mark the reply that solves it.</div>
+          ) : null}
+        </div>
+        <div class="field">
+          <label for="nt-tags">Tags <span class="muted">(up to 5)</span></label>
+          <div class="tag-input">
+            {map(tags, tg =>
+              <span class="tag tag-removable">
+                #{tg}
+                <button type="button" aria-label={'Remove tag ' + str(tg)} onClick={procedure begin tags := filter(tags, x => x <> tg); end}>×</button>
+              </span>
+            )}
+            <input
+              id="nt-tags"
+              placeholder={if 5 > count(tags) then 'type, then Enter' else ''}
+              disabled={count(tags) >= 5}
+              value={tagInput}
+              onInput={procedure(e) begin tagInput := e.target.value; end}
+              onKeyDown={procedure(e) begin
+                let clean := stringReplace(stringReplace(stringReplace(lower(trimStr(tagInput)), ',', ''), '#', ''), ' ', '-');
+                if ((e.key = 'Enter') or (e.key = ',')) and (clean <> '') then begin
+                  e.preventDefault();
+                  if (not includes(tags, clean)) and (5 > count(tags)) then begin
+                    tags := push(tags, clean);
+                  end;
+                  tagInput := '';
+                end else if (e.key = 'Backspace') and (tagInput = '') and (count(tags) > 0) then begin
+                  tags := slice(tags, 0, count(tags) - 1);
+                end;
+              end}
+            />
+          </div>
+          {((tagInput <> '') and (count(filter(knownTags, t => startsWith(t, lower(trimStr(tagInput))) and (not includes(tags, t)))) > 0)) ? (
+            <div class="tag-suggest">
+              {map(slice(filter(knownTags, t => startsWith(t, lower(trimStr(tagInput))) and (not includes(tags, t))), 0, 6), t =>
+                <button type="button" class="tag" onClick={procedure begin tags := push(tags, t); tagInput := ''; end}>#{t}</button>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      <div class="editor">
+        <div class="editor-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected={if tab = 'write' then 'true' else 'false'} class={if tab = 'write' then 'tab on' else 'tab'} onClick={procedure begin tab := 'write'; end}>Write</button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={if tab = 'preview' then 'true' else 'false'}
+            class={if tab = 'preview' then 'tab on' else 'tab'}
+            onClick={procedure begin
+              tab := 'preview';
+              let pv := document.getElementById('nt-preview');
+              if pv then begin pv.innerHTML := previewMarkdown(body); end;
+            end}
+          >Preview</button>
+          <div class="toolbar" role="toolbar" aria-label="Formatting" hidden={tab <> 'write'}>
+            <button type="button" title="Bold" onClick={procedure begin let ta := document.getElementById('nt-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := 'bold text'; end; body := body.slice(0, s1) + '**' + sel + '**' + body.slice(s2); end}><b>B</b></button>
+            <button type="button" title="Italic" onClick={procedure begin let ta := document.getElementById('nt-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := 'italic text'; end; body := body.slice(0, s1) + '*' + sel + '*' + body.slice(s2); end}><i>I</i></button>
+            <button type="button" title="Inline code" onClick={procedure begin let ta := document.getElementById('nt-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := 'code'; end; body := body.slice(0, s1) + '`' + sel + '`' + body.slice(s2); end}>{'</>'}</button>
+            <button type="button" title="Code block" onClick={procedure begin let ta := document.getElementById('nt-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := 'code'; end; body := body.slice(0, s1) + "\n```\n" + sel + "\n```\n" + body.slice(s2); end}>{'{ }'}</button>
+            <button type="button" title="Link" onClick={procedure begin let ta := document.getElementById('nt-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := 'link text'; end; body := body.slice(0, s1) + '[' + sel + '](https://)' + body.slice(s2); end}>🔗</button>
+            <button type="button" title="Quote" onClick={procedure begin let ta := document.getElementById('nt-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); body := body.slice(0, s1) + '> ' + sel.split("\n").join("\n> ") + body.slice(s2); end}>❝</button>
+            <button type="button" title="List" onClick={procedure begin let ta := document.getElementById('nt-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); body := body.slice(0, s1) + '- ' + sel.split("\n").join("\n- ") + body.slice(s2); end}>•</button>
+            <button type="button" title="Table" onClick={procedure begin let ta := document.getElementById('nt-body'); let s1 := ta.selectionStart; let s2 := ta.selectionEnd; let sel := body.slice(s1, s2); if sel = '' then begin sel := 'cell'; end; body := body.slice(0, s1) + "\n| Column | Column |\n| --- | --- |\n| " + sel + " | |\n" + body.slice(s2); end}>▦</button>
+          </div>
+        </div>
+        <div class="editor-surface" hidden={tab <> 'write'}>
+          <label class="sr-only" for="nt-body">Body</label>
+          <textarea
+            id="nt-body"
+            class="editor-textarea"
+            rows="12"
+            placeholder="Describe it. What did you try? What happened? What did you expect? Code blocks help a lot."
+            value={body}
+            onInput={procedure(e) begin
+              body := e.target.value;
+              localStorage.setItem('agora:draft:new', json_encode({ title: title, body: body }));
+            end}
+            onKeyDown={procedure(e) begin
+              if (e.ctrlKey or e.metaKey) and (e.key = 'Enter') then begin
+                e.preventDefault();
+                let btn := document.getElementById('nt-submit');
+                if btn then begin btn.click(); end;
+              end;
+            end}
+          ></textarea>
+        </div>
+        <div id="nt-preview" class="editor-preview md" hidden={tab <> 'preview'}></div>
+      </div>
+
+      <div class="poll-builder">
+        <label class="check">
+          <input type="checkbox" checked={pollOn} disabled={not (trust >= 1)} onChange={procedure(e) begin pollOn := e.target.checked; end} />
+          Add a poll {(not (trust >= 1)) ? (<span class="muted">(unlocks at trust level 1)</span>) : null}
+        </label>
+        <div class="poll-fields" hidden={not pollOn}>
+          <input class="input" placeholder="Poll question" value={pollQ} onInput={procedure(e) begin pollQ := e.target.value; end} />
+          <input class="input" placeholder="Option 1" value={opts.At[0]} onInput={procedure(e) begin let nxt := slice(opts, 0, 6); nxt[0] := e.target.value; opts := nxt; end} />
+          <input class="input" placeholder="Option 2" value={opts.At[1]} onInput={procedure(e) begin let nxt := slice(opts, 0, 6); nxt[1] := e.target.value; opts := nxt; end} />
+          <input class="input" placeholder="Option 3" hidden={not (optCount >= 3)} value={opts.At[2]} onInput={procedure(e) begin let nxt := slice(opts, 0, 6); nxt[2] := e.target.value; opts := nxt; end} />
+          <input class="input" placeholder="Option 4" hidden={not (optCount >= 4)} value={opts.At[3]} onInput={procedure(e) begin let nxt := slice(opts, 0, 6); nxt[3] := e.target.value; opts := nxt; end} />
+          <input class="input" placeholder="Option 5" hidden={not (optCount >= 5)} value={opts.At[4]} onInput={procedure(e) begin let nxt := slice(opts, 0, 6); nxt[4] := e.target.value; opts := nxt; end} />
+          <input class="input" placeholder="Option 6" hidden={not (optCount >= 6)} value={opts.At[5]} onInput={procedure(e) begin let nxt := slice(opts, 0, 6); nxt[5] := e.target.value; opts := nxt; end} />
+          <div class="poll-builder-row">
+            <button type="button" class="btn btn-sm" disabled={optCount >= 6} onClick={procedure begin optCount := optCount + 1; end}>+ Option</button>
+            <button type="button" class="btn btn-sm btn-ghost" disabled={2 >= optCount} onClick={procedure begin let nxt := slice(opts, 0, 6); nxt[optCount - 1] := ''; opts := nxt; optCount := optCount - 1; end}>− Option</button>
+            <label class="check"><input type="checkbox" checked={pollMultiple} onChange={procedure(e) begin pollMultiple := e.target.checked; end} /> Allow several choices</label>
+            <label>
+              Closes
+              <select class="input input-sm" value={str(pollDays)} onChange={procedure(e) begin pollDays := strToIntDef(e.target.value, 0); end}>
+                <option value="0">never</option>
+                <option value="1">in 1 day</option>
+                <option value="3">in 3 days</option>
+                <option value="7">in a week</option>
+                <option value="30">in a month</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      {(error <> '') ? (<div class="flash flash-danger" role="alert">{error}</div>) : null}
+
+      <div class="composer-foot">
+        <span class="hint">Markdown works. Ctrl+Enter to post.</span>
+        <span class="spacer"></span>
+        <button id="nt-submit" type="submit" class="btn btn-primary" disabled={busy or (not (count(trimStr(title)) >= 10)) or (categoryId = 0) or (not (count(trimStr(body)) >= 8))}>
+          {if busy then 'Posting…' else 'Start thread'}
+        </button>
+      </div>
+    </form>
+  );
+end;

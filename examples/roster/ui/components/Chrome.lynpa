@@ -1,0 +1,124 @@
+// @Unit('roster_chrome')
+uses roster_actions;
+
+// @Component
+function SidebarControls(props: TLynVal): TLynNode;
+var
+  user, accounts, curPath, theme, switcherOpen, darkCss: TLynVal;
+begin
+  user := props['user'];
+  accounts := props['accounts'];
+  curPath := coalesce(props['curPath'], LynStr('/'));
+  theme := context('theme', coalesce(props['initialTheme'], LynStr('light')));
+  switcherOpen := state(False);
+  darkCss := LynStr(':root{--bg:#0b1120;--surface:#111827;--surface-2:#1e293b;--border:#263248;--text:#f1f5f9;--muted:#94a3b8;--accent:#6366f1;--accent-soft:rgba(99,102,241,.18);--shadow:0 10px 30px rgba(0,0,0,.45)}');
+
+  Result := (
+    <div>
+      {(theme = 'dark') ? (<style>{darkCss}</style>) : (null)}
+
+      <div class="sidebar-tools">
+        <button
+          type="button"
+          class="btn btn-ghost btn-block"
+          onClick={procedure begin
+            let nextTheme := 'dark';
+            if theme = 'dark' then begin
+              nextTheme := 'light';
+            end;
+            theme := nextTheme;
+            set_theme(nextTheme);
+          end}
+        >
+          {if theme = 'dark' then '☀ Switch to Light' else '☾ Switch to Dark'}
+        </button>
+        <a href="/_lyn/studio" class="btn btn-ghost btn-block" data-reload="true">
+          ⚙ Lyn Studio
+        </a>
+        <a href="/_lyn/admin" class="btn btn-ghost btn-block" data-reload="true">
+          ⚑ Lyn Admin
+        </a>
+      </div>
+
+      <div class="persona-box">
+        {(user <> null) ? (
+          <div>
+            <div class="persona-row">
+              <div class="avatar">{coalesce(user['initials'], 'SG')}</div>
+              <div class="persona-meta">
+                <div class="persona-name">{user['name']}</div>
+                <div class="persona-role">{coalesce(user['role_upper'], upper(user['role']))} · {user['title']}</div>
+              </div>
+            </div>
+            <div class="persona-actions">
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                onClick={procedure begin switcherOpen := not switcherOpen; end}
+              >
+                {if switcherOpen then 'Hide Switcher' else 'Switch Role'}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                onClick={procedure begin
+                  sign_out_employee();
+                  navigate('/login', { reload: true });
+                end}
+              >
+                Sign Out
+              </button>
+            </div>
+            {(switcherOpen) ? (
+              <div class="persona-list">
+                {map(slice(accounts, 0, 5), acc =>
+                  <button
+                    key={acc['id']}
+                    type="button"
+                    class={classes(['persona-opt', if acc['id'] = user['id'] then 'current' else ''])}
+                    onClick={procedure begin
+                      switch_persona(acc['id']);
+                      switcherOpen := false;
+                      navigate(str(curPath), { reload: true });
+                    end}
+                  >
+                    <span>{acc['name']}</span>
+                    <span class="pill pill-subtle">{acc['role']}</span>
+                  </button>
+                )}
+              </div>
+            ) : (null)}
+          </div>
+        ) : (
+          <a href="/login" class="btn btn-primary btn-block">Sign In</a>
+        )}
+      </div>
+    </div>
+  );
+end;
+
+// @Component
+function ToastBar(props: TLynVal): TLynNode;
+var
+  toast, toastZ: TLynVal;
+begin
+  toast := context('toast', LynStr(''));
+  toastZ := LynInt(z_index('toast'));
+
+  Result := (
+    <div>
+      {(str(toast) <> '') ? (
+        <div class="toast" style={'z-index:' + str(toastZ)}>
+          <span>{toast}</span>
+          <button
+            type="button"
+            class="toast-close"
+            onClick={procedure begin toast := ''; end}
+          >
+            ×
+          </button>
+        </div>
+      ) : (null)}
+    </div>
+  );
+end;

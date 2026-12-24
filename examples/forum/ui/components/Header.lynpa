@@ -1,0 +1,338 @@
+// @Unit('forum_header')
+uses forum_format, forum_auth, forum_actions_posts, forum_actions_account;
+
+// @Component
+function SearchBox(props: TLynVal): TLynNode;
+var
+  q, open, res, active, timer, loading: TLynVal;
+begin
+  q := state('');
+  open := state(False);
+  res := state(LynObj([LynStr('threads'), LynArr, LynStr('users'), LynArr, LynStr('tags'), LynArr]));
+  active := state(-1);
+  timer := state(0);
+  loading := state(False);
+
+  Result := (
+    <form
+      class="search"
+      role="search"
+      action="/search"
+      method="get"
+      onSubmit={procedure(e) begin
+        e.preventDefault();
+        open := false;
+        let links := concat(
+          concat(map(res['threads'], t => '/t/' + t['id']), map(res['users'], u => '/u/' + lower(u['username']))),
+          map(res['tags'], tg => '/tag/' + tg['name'])
+        );
+        if (active >= 0) and (count(links) > active) then begin
+          navigate(links[active]);
+        end else begin
+          navigate('/search?q=' + urlencode(q));
+        end;
+      end}
+    >
+      <label class="sr-only" for="site-search">Search the forum</label>
+      <span class="search-icon" aria-hidden="true">⌕</span>
+      <input
+        id="site-search"
+        name="q"
+        type="search"
+        autocomplete="off"
+        placeholder="Search… try author:tomas is:solved"
+        role="combobox"
+        aria-expanded={if open and ((count(res['threads']) + count(res['users']) + count(res['tags'])) > 0) then 'true' else 'false'}
+        aria-controls="search-typeahead"
+        aria-activedescendant={if active >= 0 then 'ta-' + str(active) else ''}
+        value={q}
+        onInput={procedure(e) begin
+          q := e.target.value;
+          open := true;
+          active := -1;
+          clearTimeout(timer);
+          if count(trimStr(q)) >= 2 then begin
+            loading := true;
+            let term := trimStr(q);
+            timer := setTimeout(() => begin
+              let found := searchSuggest(term);
+              if term = trimStr(q) then begin
+                res := found;
+                loading := false;
+              end;
+            end, 180);
+          end else begin
+            res := { threads: [], users: [], tags: [] };
+            loading := false;
+          end;
+        end}
+        onKeyDown={procedure(e) begin
+          let total := count(res['threads']) + count(res['users']) + count(res['tags']);
+          if e.key = 'ArrowDown' then begin
+            e.preventDefault();
+            open := true;
+            active := min(total - 1, active + 1);
+          end else if e.key = 'ArrowUp' then begin
+            e.preventDefault();
+            active := max(-1, active - 1);
+          end else if e.key = 'Escape' then begin
+            open := false;
+            active := -1;
+          end;
+        end}
+        onFocus={procedure begin open := true; end}
+        onBlur={procedure begin setTimeout(() => begin open := false; end, 160); end}
+      />
+      {(open and (count(trimStr(q)) >= 2)) ? (
+        <div class="typeahead" id="search-typeahead" role="listbox">
+          {(loading and ((count(res['threads']) + count(res['users']) + count(res['tags'])) = 0)) ? (
+            <div class="ta-empty">Searching…</div>
+          ) : null}
+          {((not loading) and ((count(res['threads']) + count(res['users']) + count(res['tags'])) = 0)) ? (
+            <div class="ta-empty">No quick matches. Press Enter for a full search.</div>
+          ) : null}
+          {(count(res['threads']) > 0) ? (<div class="ta-group">Threads</div>) : null}
+          {map(res['threads'], (t, i) =>
+            <a
+              id={'ta-' + str(i)}
+              role="option"
+              aria-selected={(active = i) ? 'true' : 'false'}
+              class={(active = i) ? 'ta-item active' : 'ta-item'}
+              href={'/t/' + str(t['id'])}
+            >
+              <span class="ta-title">
+                {map(t['parts'], pt => <span class={pt['m'] ? 'hl' : ''}>{pt['t']}</span>)}
+              </span>
+              <span class="ta-meta">
+                {t['solved'] ? '✓ solved · ' : ''}{t['replies']} replies
+              </span>
+            </a>
+          )}
+          {(count(res['users']) > 0) ? (<div class="ta-group">People</div>) : null}
+          {map(res['users'], (u, i) =>
+            <a
+              id={'ta-' + str(count(res['threads']) + i)}
+              role="option"
+              aria-selected={(active = (count(res['threads']) + i)) ? 'true' : 'false'}
+              class={(active = (count(res['threads']) + i)) ? 'ta-item active' : 'ta-item'}
+              href={'/u/' + lower(u['username'])}
+            >
+              <span class="avatar avatar-xs" style={'--h: ' + str(u['hue'])}>{u['initials']}</span>
+              <span class="ta-title">{u['name']}</span>
+              <span class="ta-meta">@{u['username']}</span>
+            </a>
+          )}
+          {(count(res['tags']) > 0) ? (<div class="ta-group">Tags</div>) : null}
+          {map(res['tags'], (tg, i) =>
+            <a
+              id={'ta-' + str(count(res['threads']) + count(res['users']) + i)}
+              role="option"
+              aria-selected={(active = (count(res['threads']) + count(res['users']) + i)) ? 'true' : 'false'}
+              class={(active = (count(res['threads']) + count(res['users']) + i)) ? 'ta-item active' : 'ta-item'}
+              href={'/tag/' + str(tg['name'])}
+            >
+              <span class="tag">#{tg['name']}</span>
+              <span class="ta-meta">{tg['count']} threads</span>
+            </a>
+          )}
+          <a class="ta-all" href={'/search?q=' + urlencode(q)}>All results for “{q}” →</a>
+        </div>
+      ) : null}
+    </form>
+  );
+end;
+
+// @Component
+function NotificationBell(props: TLynVal): TLynNode;
+var
+  unread, open, items, loading: TLynVal;
+begin
+  unread := context('unread', LynObj([LynStr('notifications'), LynInt(0), LynStr('messages'), LynInt(0)]));
+  open := state(False);
+  items := state(LynArr);
+  loading := state(False);
+
+  Result := (
+    <div class="menu-wrap">
+      <button
+        type="button"
+        class="icon-btn"
+        aria-haspopup="true"
+        aria-expanded={if open then 'true' else 'false'}
+        aria-label={if unread['notifications'] > 0 then str(unread['notifications']) + ' unread notifications' else 'Notifications'}
+        onClick={procedure begin
+          open := not open;
+          if open then begin
+            loading := true;
+            items := loadNotifications('all', 8);
+            unread := unreadNow();
+            loading := false;
+          end;
+        end}
+      >
+        <span aria-hidden="true">🔔</span>
+        {(unread['notifications'] > 0) ? (
+          <span class="count-pill">{(unread['notifications'] > 99) ? '99+' : unread['notifications']}</span>
+        ) : null}
+      </button>
+      {open ? (<div class="menu-backdrop" onClick={procedure begin open := false; end}></div>) : null}
+      {open ? (
+        <div class="menu notif-menu" role="menu">
+          <div class="menu-head">
+            <strong>Notifications</strong>
+            <button
+              type="button"
+              class="link-btn"
+              disabled={unread['notifications'] = 0}
+              onClick={procedure begin
+                unread := readNotifications([]);
+                items := map(items, n => merge(n, { read: true }));
+              end}
+            >Mark all read</button>
+          </div>
+          {(loading and (count(items) = 0)) ? (<div class="menu-empty">Loading…</div>) : null}
+          {((not loading) and (count(items) = 0)) ? (<div class="menu-empty">Nothing yet. Replies, mentions and badges show up here.</div>) : null}
+          {map(items, n =>
+            <a
+              class={n['read'] ? 'notif' : 'notif unread'}
+              href={n['href']}
+              role="menuitem"
+              onClick={procedure(e) begin
+                e.preventDefault();
+                open := false;
+                if not n['read'] then begin
+                  unread := readNotifications([n['id']]);
+                end;
+                navigate(n['href']);
+              end}
+            >
+              <span class={'notif-icon notif-' + str(n['type'])} aria-hidden="true">{n['icon']}</span>
+              <span class="notif-body">
+                <span class="notif-text">{n['text']}</span>
+                {(n['title'] <> '') ? (<span class="notif-title">{n['title']}</span>) : null}
+                <span class="notif-time">{n['when']}</span>
+              </span>
+            </a>
+          )}
+          <a class="menu-foot" href="/notifications" onClick={procedure begin open := false; end}>See all notifications →</a>
+        </div>
+      ) : null}
+    </div>
+  );
+end;
+
+// @Component
+function InboxLink(props: TLynVal): TLynNode;
+var
+  unread: TLynVal;
+begin
+  unread := context('unread', LynObj([LynStr('notifications'), LynInt(0), LynStr('messages'), LynInt(0)]));
+  Result := (
+    <a class="icon-btn" href="/messages" aria-label={if unread['messages'] > 0 then str(unread['messages']) + ' unread messages' else 'Messages'}>
+      <span aria-hidden="true">✉️</span>
+      {(unread['messages'] > 0) ? (<span class="count-pill">{unread['messages']}</span>) : null}
+    </a>
+  );
+end;
+
+// @Component
+function UserMenu(props: TLynVal): TLynNode;
+var
+  viewer, open, busy, staff, profileUrl: TLynVal;
+begin
+  viewer := props['viewer'];
+  staff := LynBool((viewer.GetStr('role') = 'admin') or (viewer.GetStr('role') = 'moderator'));
+  profileUrl := LynStr('/u/' + LowerCase(viewer.GetStr('username')));
+  open := state(False);
+  busy := state(False);
+
+  Result := (
+    <div class="menu-wrap">
+      <button
+        type="button"
+        class="avatar-btn"
+        aria-haspopup="true"
+        aria-expanded={if open then 'true' else 'false'}
+        aria-label="Your account"
+        onClick={procedure begin open := not open; end}
+      >
+        <span class="avatar avatar-sm" style={'--h: ' + str(viewer['hue'])}>{viewer['initials']}</span>
+      </button>
+      {open ? (<div class="menu-backdrop" onClick={procedure begin open := false; end}></div>) : null}
+      {open ? (
+        <div class="menu user-menu" role="menu">
+          <div class="menu-head menu-user">
+            <strong>{viewer['name']}</strong>
+            <span class="muted">@{viewer['username']} · {viewer['reputation']} rep</span>
+          </div>
+          <a role="menuitem" href={profileUrl} onClick={procedure begin open := false; end}>Profile</a>
+          <a role="menuitem" href="/bookmarks" onClick={procedure begin open := false; end}>Bookmarks</a>
+          <a role="menuitem" href="/messages" onClick={procedure begin open := false; end}>Messages</a>
+          <a role="menuitem" href="/?filter=following" onClick={procedure begin open := false; end}>Following</a>
+          <a role="menuitem" href="/settings" onClick={procedure begin open := false; end}>Settings</a>
+          {staff ? (<a role="menuitem" class="menu-mod" href="/mod" onClick={procedure begin open := false; end}>Moderation</a>) : null}
+          <button
+            type="button"
+            role="menuitem"
+            class="menu-signout"
+            disabled={busy}
+            onClick={procedure begin
+              busy := true;
+              open := false;
+              let dst := signOut();
+              location.assign(dst);
+              busy := false;
+            end}
+          >Sign out</button>
+        </div>
+      ) : null}
+    </div>
+  );
+end;
+
+// @Component
+function SiteHeader(props: TLynVal): TLynNode;
+var
+  viewer: TLynVal;
+  curPath: AnsiString;
+begin
+  viewer := props['viewer'];
+  curPath := LynPagePath;
+
+  Result := (
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="logo" href="/" aria-label="Agora home">
+          <span class="logo-mark" aria-hidden="true">
+            <svg viewBox="0 0 64 64" width="28" height="28">
+              <rect width="64" height="64" rx="14" fill="currentColor" />
+              <path d="M14 20a6 6 0 0 1 6-6h24a6 6 0 0 1 6 6v16a6 6 0 0 1-6 6H30l-10 8v-8a6 6 0 0 1-6-6z" fill="#fff" />
+            </svg>
+          </span>
+          <span class="logo-text">Agora</span>
+        </a>
+        <nav class="main-nav" aria-label="Sections">
+          <a href="/" aria-current={if curPath = '/' then 'page' else null}>Latest</a>
+          <a href="/categories" aria-current={if curPath = '/categories' then 'page' else null}>Categories</a>
+          <a href="/tags" aria-current={if curPath = '/tags' then 'page' else null}>Tags</a>
+          <a href="/leaderboard" aria-current={if curPath = '/leaderboard' then 'page' else null}>Leaderboard</a>
+        </nav>
+        <SearchBox />
+        <div class="header-actions">
+          {if not viewer.IsNull then
+            <>
+              <a class="btn btn-primary btn-sm new-thread-btn" href="/new">+ New thread</a>
+              <InboxLink />
+              <NotificationBell />
+              <UserMenu viewer={viewer} />
+            </>
+          else
+            <>
+              <a class="btn btn-ghost btn-sm" href="/login">Sign in</a>
+              <a class="btn btn-primary btn-sm" href="/signup">Join Agora</a>
+            </>}
+        </div>
+      </div>
+    </header>
+  );
+end;

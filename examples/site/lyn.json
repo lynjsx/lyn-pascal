@@ -1,0 +1,11 @@
+{
+    "name": "Site",
+    "sources": ["ui"],
+    "pages": "ui/pages",
+    "components": "ui/components",
+    "extension": "lynpa",
+    "public": "public",
+    "cache": ".lyn-cache",
+    "navigation": "spa",
+    "port": 8080
+}

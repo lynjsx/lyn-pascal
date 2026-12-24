@@ -1,0 +1,306 @@
+// @Unit('forum_comp_mod')
+uses forum_format, forum_ui, forum_actions_account;
+
+// @Component
+function FlagQueue(props: TLynVal): TLynNode;
+var
+  queue, notes, busy, msg: TLynVal;
+begin
+  queue := state(props['initial']);
+  notes := state(LynObj);
+  busy := state(0);
+  msg := state('');
+
+  Result := (
+    <div class="report-queue">
+      {(msg <> '') ? (<div class="flash flash-success" role="status">{msg}</div>) : null}
+      {(count(queue) = 0) ? (
+        <div class="empty">
+          <div class="empty-title">🎉 The queue is empty.</div>
+          <p>Nothing flagged right now.</p>
+        </div>
+      ) : null}
+      {map(queue, r =>
+        <article class={if r['hidden'] then 'report is-hidden' else 'report'}>
+          <header class="report-head">
+            <span class="report-count" title="Flags">{r['count']} ⚑</span>
+            <a class="report-title" href={'/p/' + str(r['postId'])}>
+              {r['title']}{if r['number'] > 1 then ' · #' + str(r['number']) else ''}
+            </a>
+            {r['hidden'] ? (<span class="chip warn">hidden</span>) : null}
+            <span class="muted">first flagged {r['firstWhen']}</span>
+          </header>
+          <div class="report-body">
+            <blockquote class="report-excerpt">{r['excerpt']}</blockquote>
+            <div class="report-facts">
+              <div>
+                <span class="avatar avatar-xs" style={'--h: ' + str(r['author']['hue'])}>{r['author']['initials']}</span>{' '}
+                <a href={'/u/' + lower(r['author']['username'])}>{r['author']['name']}</a>
+                {' '}· TL{r['author']['trust']} · {r['author']['strikes']} past actioned flags
+                {if r['author']['suspended'] then ' · suspended' else ''}
+              </div>
+              <div><strong>Reasons:</strong> {r['reasonsText']}</div>
+              <div><strong>Flagged by:</strong> {r['reporters']}</div>
+              {(r['details'] <> '') ? (<div><strong>Notes:</strong> {r['details']}</div>) : null}
+            </div>
+          </div>
+          <div class="report-actions">
+            <input
+              class="input input-sm"
+              placeholder="Note for the log / the author"
+              value={coalesce(notes[str(r['postId'])], '')}
+              onInput={procedure(e) begin
+                let nxt := merge(notes, {});
+                nxt[str(r['postId'])] := e.target.value;
+                notes := nxt;
+              end}
+            />
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={busy = r['postId']}
+              onClick={procedure begin
+                busy := r['postId'];
+                queue := resolveReport(r['postId'], 'dismiss', coalesce(notes[str(r['postId'])], ''));
+                msg := 'Flags dismissed; the post is visible again.';
+                busy := 0;
+              end}
+            >Dismiss: post is fine</button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={busy = r['postId']}
+              onClick={procedure begin
+                busy := r['postId'];
+                queue := resolveReport(r['postId'], 'hide', coalesce(notes[str(r['postId'])], ''));
+                msg := 'Post kept hidden and the author notified.';
+                busy := 0;
+              end}
+            >Keep hidden</button>
+            <button
+              type="button"
+              class="btn btn-sm btn-danger"
+              disabled={busy = r['postId']}
+              onClick={procedure begin
+                if confirm('Delete this post?') then begin
+                  busy := r['postId'];
+                  queue := resolveReport(r['postId'], 'delete', coalesce(notes[str(r['postId'])], ''));
+                  msg := 'Post deleted.';
+                  busy := 0;
+                end;
+              end}
+            >Delete post</button>
+            <a class="btn btn-sm btn-ghost" href={'/mod?tab=users&q=' + str(r['author']['username'])}>Member…</a>
+          </div>
+        </article>
+      )}
+    </div>
+  );
+end;
+
+// @Component
+function MemberAdmin(props: TLynVal): TLynNode;
+var
+  isAdmin, viewerId: TLynVal;
+  members, q, sort, timer, openId, days, reason, error: TLynVal;
+begin
+  isAdmin := props['isAdmin'];
+  viewerId := props['viewerId'];
+  members := state(props['initial']);
+  q := state(props['initialQuery']);
+  sort := state('recent');
+  timer := state(0);
+  openId := state(0);
+  days := state(3);
+  reason := state('');
+  error := state('');
+
+  Result := (
+    <div class="member-admin">
+      <div class="nc-bar">
+        <input
+          class="input"
+          type="search"
+          placeholder="Search name, username or email"
+          value={q}
+          onInput={procedure(e) begin
+            q := e.target.value;
+            clearTimeout(timer);
+            let term := q;
+            timer := setTimeout(() => begin
+              members := findMembers(term, sort);
+            end, 200);
+          end}
+        />
+        <select
+          class="input input-sm"
+          value={sort}
+          onChange={procedure(e) begin
+            sort := e.target.value;
+            members := findMembers(q, sort);
+          end}
+        >
+          <option value="recent">Newest</option>
+          <option value="reputation">Reputation</option>
+          <option value="posts">Posts</option>
+          <option value="flags">Most flagged</option>
+        </select>
+      </div>
+      {(error <> '') ? (<div class="flash flash-danger">{error}</div>) : null}
+      <table class="table">
+        <thead>
+          <tr><th>Member</th><th>Role</th><th class="num">Rep</th><th class="num">Posts</th><th class="num">Flags</th><th>Joined</th><th>Status</th><th></th></tr>
+        </thead>
+        <tbody>
+          {map(members, m =>
+            <tr class={if m['isSuspended'] then 'row-warn' else ''}>
+              <td>
+                <a class="user-link" href={'/u/' + lower(m['username'])}>
+                  <span class="avatar avatar-xs" style={'--h: ' + str(m['hue'])}>{m['initials']}</span> {m['name']}
+                </a>
+                <div class="muted small">@{m['username']} · {m['email']}</div>
+              </td>
+              <td>
+                {(isAdmin and (m['id'] <> viewerId)) ? (
+                  <select
+                    class="input input-sm"
+                    value={m['role']}
+                    onChange={procedure(e) begin
+                      try begin
+                        members := changeRole(m['id'], e.target.value);
+                        error := '';
+                      end catch(ex) begin
+                        error := ex.message;
+                      end;
+                    end}
+                  >
+                    <option value="member">member</option>
+                    <option value="moderator">moderator</option>
+                    <option value="admin">admin</option>
+                  </select>
+                ) : m['role']}
+              </td>
+              <td class="num">{m['reputation']}</td>
+              <td class="num">{m['postCount']}</td>
+              <td class={if m['flags'] > 0 then 'num neg' else 'num'}>{m['flags']}</td>
+              <td>{m['joinedWhen']}</td>
+              <td>{if m['isSuspended'] then 'suspended: ' + str(m['suspendReason']) else 'active'}</td>
+              <td>
+                {(m['id'] = viewerId) ? null : (m['isSuspended'] ? (
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onClick={procedure begin
+                      try begin
+                        members := suspendMember(m['id'], 0, '');
+                      end catch(ex) begin
+                        error := ex.message;
+                      end;
+                    end}
+                  >Lift suspension</button>
+                ) : (
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger"
+                    onClick={procedure begin
+                      if openId = m['id'] then begin openId := 0; end else begin openId := m['id']; end;
+                    end}
+                  >Suspend…</button>
+                ))}
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+      {(openId > 0) ? (
+        <form
+          class="panel suspend-panel"
+          onSubmit={procedure(e) begin
+            e.preventDefault();
+            try begin
+              members := suspendMember(openId, days, reason);
+              openId := 0;
+              reason := '';
+              error := '';
+            end catch(ex) begin
+              error := ex.message;
+            end;
+          end}
+        >
+          <strong>Suspend member #{openId}</strong>
+          <label>
+            For
+            <select class="input input-sm" value={str(days)} onChange={procedure(e) begin days := strToIntDef(e.target.value, 3); end}>
+              <option value="1">1 day</option>
+              <option value="3">3 days</option>
+              <option value="7">1 week</option>
+              <option value="30">30 days</option>
+              <option value="365">1 year</option>
+            </select>
+          </label>
+          <input class="input" placeholder="Reason (the member sees this)" value={reason} onInput={procedure(e) begin reason := e.target.value; end} />
+          <button type="button" class="btn btn-ghost btn-sm" onClick={procedure begin openId := 0; end}>Cancel</button>
+          <button type="submit" class="btn btn-danger btn-sm" disabled={trimStr(reason) = ''}>Suspend</button>
+        </form>
+      ) : null}
+    </div>
+  );
+end;
+
+// @Component
+function AuditLog(props: TLynVal): TLynNode;
+var
+  entries: TLynVal;
+begin
+  entries := props['entries'];
+  Result := (
+    <table class="table">
+      <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+      <tbody>
+        {map(entries, e =>
+          <tr>
+            <td><When ts={e['createdAt']} /></td>
+            <td>{e['actor']}</td>
+            <td><span class="chip">{e['action']}</span></td>
+            <td><a href={e['href']}>{e['targetLabel']}</a></td>
+            <td class="muted">{e['detail']}</td>
+          </tr>
+        )}
+      </tbody>
+    </table>
+  );
+end;
+
+// @Component
+function ResolvedList(props: TLynVal): TLynNode;
+var
+  all, dismissed, actioned, tmp: TLynVal;
+  i, j: SizeInt;
+begin
+  dismissed := props['items'];
+  actioned := props['actioned'];
+  all := concat(actioned, dismissed);
+  for i := 0 to all.Len - 2 do
+    for j := i + 1 to all.Len - 1 do
+      if all.At[j].GetInt('resolvedAt') > all.At[i].GetInt('resolvedAt') then
+      begin
+        tmp := all.At[i]; all.At[i] := all.At[j]; all.At[j] := tmp;
+      end;
+
+  Result := (
+    <table class="table">
+      <thead><tr><th>Post</th><th>Flags</th><th>Resolution</th><th>By</th><th>When</th></tr></thead>
+      <tbody>
+        {map(all, r =>
+          <tr>
+            <td><a href={'/p/' + str(r['postId'])}>{r['title']}</a></td>
+            <td>{r['count']} · {r['reasonsText']}</td>
+            <td>{r['resolution']}</td>
+            <td>{r['resolver']}</td>
+            <td>{if r.GetInt('resolvedAt') > 0 then <When ts={r['resolvedAt']} /> else '—'}</td>
+          </tr>
+        )}
+      </tbody>
+    </table>
+  );
+end;

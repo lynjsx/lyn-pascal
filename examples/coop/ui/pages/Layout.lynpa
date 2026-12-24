@@ -1,0 +1,9 @@
+// @Layout
+function Layout(props: TLynVal): TLynNode;
+begin
+  LynPageHead('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
+  LynPageHead('<link rel="stylesheet" href="/style.css">');
+  Result := (
+    <>{props['children']}</>
+  );
+end;

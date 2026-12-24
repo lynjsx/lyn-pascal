@@ -1,0 +1,74 @@
+// @Unit('roster_endpoints')
+uses roster_scheduler, roster_actions;
+
+// @Route('GET', '/api/health')
+function api_health(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('app'), LynStr('ShiftGrid'),
+    LynStr('engine'), LynStr('Lyn Pascal'),
+    LynStr('departments'), LynInt(DbTable('departments').Count),
+    LynStr('employees'), LynInt(DbTable('employees').Count),
+    LynStr('shifts'), LynInt(DbTable('shifts').Count)
+  ]), 200);
+end;
+
+// @Route('GET', '/api/holidays')
+function api_holidays(const Req: TLynRequest): TLynResponse;
+var
+  y: Integer;
+  c: AnsiString;
+begin
+  y := Integer(Req.Query.GetInt('year', 0));
+  if (y <= 2000) or (y >= 2100) then y := YearOf(Date);
+  c := Req.Query.GetStr('country', 'US');
+  Result := LynResJson(roster_holidays_for(y, c), 200);
+end;
+
+// @Route('GET', '/api/roster')
+// @Auth
+function api_roster(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(list_week_roster(Req.Query.GetStr('week', '')), 200);
+end;
+
+// @Route('GET', '/api/roster/forecast')
+// @Auth
+function api_roster_forecast(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(get_week_forecast(Req.Query.GetStr('week', '')), 200);
+end;
+
+// @Route('GET', '/api/payroll.csv')
+// @Auth
+function api_payroll_csv(const Req: TLynRequest): TLynResponse;
+var
+  monday, csvText: AnsiString;
+  totalCost, totalOt: Double;
+  rowCount: Integer;
+begin
+  require_manager();
+  monday := roster_monday_of(Req.Query.GetStr('week', ''));
+  csvText := roster_build_payroll_csv(monday, totalCost, totalOt, rowCount);
+  Result := LynResMake(200, 'text/csv; charset=utf-8', csvText);
+  LynResSetHeader(Result, 'Content-Disposition', 'attachment; filename="shiftgrid-payroll-' + monday + '.csv"');
+end;
+
+// @Route('GET', '/api/payroll/:jobId/download')
+// @Auth
+function api_download_payroll(const Req: TLynRequest): TLynResponse;
+var
+  jobId: Int64;
+  filePath, content: AnsiString;
+  user: TLynVal;
+begin
+  jobId := Req.Params.GetInt('jobId', 0);
+  user := current_persona;
+  filePath := LynJoinPath(roster_export_dir, 'payroll-' + IntToStr(jobId) + '.csv');
+  if user.IsNull or (jobId <= 0) or (not LynQueueOwnsJob(jobId, IntToStr(user.GetInt('id')))) or (not FileExists(filePath)) then
+    Exit(LynResText('Payroll export #' + IntToStr(jobId) + ' not found.' + #10, 404));
+  content := LynReadFileText(filePath);
+  Result := LynResMake(200, 'text/csv; charset=utf-8', content);
+  LynResSetHeader(Result, 'Content-Disposition', 'attachment; filename="shiftgrid-payroll-' + IntToStr(jobId) + '.csv"');
+end;

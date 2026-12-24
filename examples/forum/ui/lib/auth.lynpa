@@ -1,0 +1,144 @@
+// @Unit('forum_auth')
+uses forum_format, forum_users_notify;
+
+function CurrentUser: TLynVal;
+var
+  SessUser, U: TLynVal;
+  Uid: Int64;
+begin
+  SessUser := LynAuthUser;
+  if SessUser.IsNull then Exit(LynNull);
+  Uid := SessUser.GetInt('id', 0);
+  if Uid <= 0 then Exit(LynNull);
+  U := UserById(Uid);
+  if not U.IsNull then TouchUser(U);
+  Result := U;
+end;
+
+function RequireUser: TLynVal;
+begin
+  Result := CurrentUser;
+  if Result.IsNull then
+    ForumFail('Sign in to do that.', 401);
+end;
+
+function PageUser: TLynVal;
+begin
+  Result := CurrentUser;
+  if Result.IsNull then
+    LynPageRedirect('/login?next=' + LynUrlEncode(GCurrentRequest.RawTarget));
+end;
+
+function ViewerKey: AnsiString;
+var
+  U: TLynVal;
+begin
+  U := CurrentUser;
+  if not U.IsNull then
+    Exit('u:' + IntToStr(U.GetInt('id')));
+  Result := 'a:' + Copy(LynSha256Hex(GCurrentRequest.RemoteIp + '|' + LynHeaderGet(GCurrentRequest, 'user-agent')), 1, 20);
+end;
+
+function ViewerSummary: TLynVal;
+var
+  U: TLynVal;
+begin
+  U := CurrentUser;
+  if U.IsNull then Exit(LynNull);
+  Result := LynObj([
+    LynStr('id'), LynInt(U.GetInt('id')),
+    LynStr('username'), LynStr(U.GetStr('username')),
+    LynStr('name'), LynStr(U.GetStr('display_name')),
+    LynStr('initials'), LynStr(InitialsStr(U.GetStr('display_name'))),
+    LynStr('hue'), LynInt(U.GetInt('hue')),
+    LynStr('role'), LynStr(U.GetStr('role')),
+    LynStr('trust'), LynInt(U.GetInt('trust_level')),
+    LynStr('reputation'), LynInt(U.GetInt('reputation')),
+    LynStr('suspended'), LynBool(IsSuspended(U))
+  ]);
+end;
+
+procedure BootForumContext;
+var
+  U, Unread: TLynVal;
+begin
+  U := CurrentUser;
+  if not U.IsNull then Unread := UnreadCounts(U.GetInt('id'))
+  else Unread := LynObj([LynStr('notifications'), LynInt(0), LynStr('messages'), LynInt(0)]);
+  context('unread', Unread);
+end;
+
+function SafeNext(const NextUrl: AnsiString): AnsiString;
+begin
+  if LynIsSafeRedirect(NextUrl) and (Pos('/', NextUrl) = 1) and (Pos('/login', NextUrl) <> 1) and (Pos('/signup', NextUrl) <> 1) and (Pos('/register', NextUrl) <> 1) then
+    Result := NextUrl
+  else
+    Result := '/';
+end;
+
+procedure LoginUserSession(const U: TLynVal; Demo: Boolean = False);
+var
+  Account: TLynVal;
+begin
+  Account := (LynObj([
+    LynStr('id'), LynInt(U.GetInt('id')),
+    LynStr('username'), LynStr(U.GetStr('username')),
+    LynStr('name'), LynStr(U.GetStr('display_name')),
+    LynStr('role'), LynStr(U.GetStr('role'))
+  ]));
+  if Demo then LynAuthDemo(Account) else LynAuthLogin(Account);
+end;
+
+// @Rpc
+// @Public
+// @RateLimit(max=10, per=60)
+function signIn(const login, password, nextUrl: AnsiString): AnsiString;
+var
+  U: TLynVal;
+begin
+  U := VerifyLogin(login, password);
+  if U.IsNull then
+    ForumFail('That username or password is not right.', 401);
+  LoginUserSession(U);
+  Result := SafeNext(nextUrl);
+end;
+
+// @Rpc
+// @Public
+// @RateLimit(max=10, per=60)
+function signUp(const username, displayName, email, password: AnsiString): AnsiString;
+var
+  Uid: Int64;
+  U: TLynVal;
+begin
+  if not CurrentUser.IsNull then Exit('/');
+  Uid := CreateUser(username, displayName, email, password);
+  U := UserById(Uid);
+  LoginUserSession(U);
+  Result := '/?welcome=1';
+end;
+
+// @Rpc
+// @Public
+function signOut: AnsiString;
+begin
+  LynAuthLogout;
+  Result := '/';
+end;
+
+// @Rpc
+// @Public
+function demoSignIn(const username, nextUrl: AnsiString): AnsiString;
+var
+  LowU: AnsiString;
+  U: TLynVal;
+begin
+  if not LynAuthDemoAllowed then ForumFail('Without a password this works only while developing, on this computer.', 403);
+  LowU := LowerCase(Trim(username));
+  if (LowU <> 'ada') and (LowU <> 'mira') and (LowU <> 'tomas') and (LowU <> 'sam') and (LowU <> 'felix') then
+    ForumFail('Not a demo account.', 403);
+  U := UserByName(LowU);
+  if U.IsNull then ForumFail('Demo account not found.', 404);
+  LoginUserSession(U, True);
+  Result := SafeNext(nextUrl);
+end;

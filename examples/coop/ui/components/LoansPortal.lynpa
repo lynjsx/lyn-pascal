@@ -1,0 +1,431 @@
+// @Unit('coop_loans')
+uses coop_store, coop_auth;
+
+function LoansWithFreshData(const M, Res: TLynVal): TLynVal;
+begin
+  if Res.GetBool('ok') then
+  begin
+    Result := Res.Clone;
+    Result['data'] := CoopGetLoanPageData(M.GetInt('id'));
+  end
+  else
+    Result := Res;
+end;
+
+// @Rpc
+// @Auth
+function loansQuote(ConfigId: Int64; Principal: Double; TermMonths: Integer): TLynVal;
+begin
+  if CoopRequireActiveMember.IsNull then Exit(LynNull);
+  Result := CoopPreviewLoanQuote(ConfigId, Principal, TermMonths, 0);
+end;
+
+// @Rpc
+// @Auth
+function loansApply(ConfigId: Int64; Principal: Double; TermMonths: Integer; const Purpose: AnsiString; const CoMakerIds: TLynVal): TLynVal;
+var
+  M, InObj: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  InObj := LynObj([
+    LynStr('configId'), LynInt(ConfigId),
+    LynStr('principal'), LynFloat(Principal),
+    LynStr('termMonths'), LynInt(TermMonths),
+    LynStr('purpose'), LynStr(Purpose),
+    LynStr('coMakerIds'), CoMakerIds
+  ]);
+  Result := LoansWithFreshData(M, CoopApplyForLoan(M.GetInt('id'), InObj));
+end;
+
+// @Rpc
+// @Auth
+function loansCoMakerDecision(RequestId: Int64; const Decision, Note: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := LoansWithFreshData(M, CoopRespondCoMaker(M.GetInt('id'), RequestId, Decision, Note));
+end;
+
+// @Rpc
+// @Auth
+function loansRepay(LoanId: Int64; const Source: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := LoansWithFreshData(M, CoopRepayLoanInstallment(M.GetInt('id'), LoanId, Source));
+end;
+
+// @Component
+function LoansPortal(props: TLynVal): TLynNode;
+var
+  initial, firstCfgId: TLynVal;
+  data, activeTab, selectedConfigId, principal, termMonths, purpose: TLynVal;
+  selectedCoMakers, expandedLoanId, coMakerNote, busy, feedback, feedbackTone, quote: TLynVal;
+begin
+  initial := props['initial'];
+  firstCfgId := get(initial['configs'].At[0], 'id', LynInt(1));
+
+  data := state(initial);
+  activeTab := state('apply');
+  selectedConfigId := state(firstCfgId);
+  principal := state('20000');
+  termMonths := state('12');
+  purpose := state('');
+  selectedCoMakers := state(LynArr);
+  expandedLoanId := state(0);
+  coMakerNote := state('');
+  busy := state(False);
+  feedback := state('');
+  feedbackTone := state('info');
+  quote := state(props['initialQuote']);
+
+  Result := (
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      {LynIf(feedback <> '', (<div class={'alert alert-' + str(feedbackTone)}>{feedback}</div>), (null))}
+
+      <div class="tabs">
+        <button type="button" class={if activeTab = 'apply' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin activeTab := 'apply'; end}>Apply & Loan Calculator</button>
+        <button type="button" class={if activeTab = 'myloans' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin activeTab := 'myloans'; end}>My Loans ({count(data['myLoans'])})</button>
+        <button type="button" class={if activeTab = 'comakers' then 'tab-btn active' else 'tab-btn'} onClick={procedure begin activeTab := 'comakers'; end}>Co-Maker Requests ({count(filter(data['incomingCoMaker'], r => r['status'] = 'pending'))} pending)</button>
+      </div>
+
+      {LynIf(activeTab = 'apply', (
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Configurable Loan Application</h2>
+                <div class="card-sub">Rates, terms, CBU ratio & required co-makers are configured by Coop Staff / Board</div>
+              </div>
+              <a class="btn btn-sm" href="/appliances">Appliance Loans</a>
+            </div>
+
+            <form class="form-grid" onSubmit={procedure(e) begin
+              e.preventDefault();
+              let cfg := coalesce(find(filter(data['configs'], c => truthy(c['active'])), c => c['id'] = selectedConfigId), data['configs'].At[0]);
+              if truthy(cfg) then begin
+                busy := true;
+                let res := loansApply(cfg['id'], num(principal), StrToIntDef(str(termMonths), 12), str(purpose), selectedCoMakers);
+                busy := false;
+                if truthy(res['ok']) then begin
+                  purpose := '';
+                  selectedCoMakers := [];
+                  feedbackTone := 'success';
+                  feedback := 'Loan ' + str(coalesce(res['loanNumber'], '')) + ' submitted! Awaiting co-maker / staff approval.';
+                  activeTab := 'myloans';
+                  data := res['data'];
+                end else begin
+                  feedbackTone := 'danger';
+                  feedback := coalesce(res['error'], 'Loan submission failed.');
+                end;
+              end;
+            end}>
+              <div class="field full">
+                <label for="ln-cfg">Loan Product</label>
+                <select id="ln-cfg" value={str(selectedConfigId)} onChange={procedure(e) begin
+                  let nextId := StrToIntDef(e.target.value, 1);
+                  selectedConfigId := nextId;
+                  quote := loansQuote(nextId, num(principal), StrToIntDef(str(termMonths), 12));
+                end}>
+                  {map(filter(data['configs'], c => truthy(c['active'])), c =>
+                    <option key={c['id']} value={str(c['id'])} selected={str(c['id']) = str(selectedConfigId)}>{c['name']} ({c['interestRateAnnual']}% {c['interestMethod']})</option>
+                  )}
+                </select>
+              </div>
+
+              {LynIf(truthy(coalesce(find(filter(data['configs'], c => truthy(c['active'])), c => c['id'] = selectedConfigId), data['configs'].At[0])), (
+                <div class="field full">
+                  <div class="alert alert-info">
+                    <strong>{get(coalesce(find(filter(data['configs'], c => truthy(c['active'])), c => c['id'] = selectedConfigId), data['configs'].At[0]), 'code', '')} Rules:</strong> Amount ₱{formatMoney(get(coalesce(find(filter(data['configs'], c => truthy(c['active'])), c => c['id'] = selectedConfigId), data['configs'].At[0]), 'minAmount', 0))}–₱{formatMoney(get(coalesce(find(filter(data['configs'], c => truthy(c['active'])), c => c['id'] = selectedConfigId), data['configs'].At[0]), 'maxAmount', 0))} · Term {get(coalesce(find(filter(data['configs'], c => truthy(c['active'])), c => c['id'] = selectedConfigId), data['configs'].At[0]), 'minTermMonths', 3)}–{get(coalesce(find(filter(data['configs'], c => truthy(c['active'])), c => c['id'] = selectedConfigId), data['configs'].At[0]), 'maxTermMonths', 24)} mos · Fee {get(coalesce(find(filter(data['configs'], c => truthy(c['active'])), c => c['id'] = selectedConfigId), data['configs'].At[0]), 'processingFeePct', 0)}% · Co-makers required: <strong>{get(coalesce(find(filter(data['configs'], c => truthy(c['active'])), c => c['id'] = selectedConfigId), data['configs'].At[0]), 'requiredCoMakers', 0)}</strong> · Board approval above ₱{formatMoney(get(coalesce(find(filter(data['configs'], c => truthy(c['active'])), c => c['id'] = selectedConfigId), data['configs'].At[0]), 'boardApprovalAbove', 50000))}
+                  </div>
+                </div>
+              ), (null))}
+
+              <div class="field">
+                <label for="ln-amt">Loan Amount (₱)</label>
+                <input id="ln-amt" type="number" min="1000" step="500" value={principal} onInput={procedure(e) begin
+                  let nextP := e.target.value;
+                  principal := nextP;
+                  quote := loansQuote(StrToIntDef(str(selectedConfigId), 1), num(nextP), StrToIntDef(str(termMonths), 12));
+                end} required />
+                <span class="card-sub">Required CBU: ₱{formatMoney(Round(num(principal) * num(get(coalesce(find(filter(data['configs'], c => truthy(c['active'])), c => c['id'] = selectedConfigId), data['configs'].At[0]), 'minShareCapitalRatio', 0))))} (Your CBU: ₱{formatMoney(data['member']['shareCapital'])})</span>
+              </div>
+
+              <div class="field">
+                <label for="ln-term">Term (Months)</label>
+                <input id="ln-term" type="number" min="1" max="60" value={termMonths} onInput={procedure(e) begin
+                  let nextT := e.target.value;
+                  termMonths := nextT;
+                  quote := loansQuote(StrToIntDef(str(selectedConfigId), 1), num(principal), StrToIntDef(nextT, 12));
+                end} required />
+              </div>
+
+              <div class="field full">
+                <label for="ln-purpose">Loan Purpose</label>
+                <input id="ln-purpose" value={purpose} onInput={procedure(e) begin purpose := e.target.value; end} placeholder="Education, medical, home improvement, livelihood..." required />
+              </div>
+
+              <div class="field full">
+                <label>Select Co-Makers ({count(selectedCoMakers)} selected)</label>
+                <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:4px;">
+                  {map(data['peers'], p =>
+                    <button
+                      key={p['id']}
+                      type="button"
+                      class={if includes(selectedCoMakers, p['id']) then 'btn btn-primary btn-sm' else 'btn btn-sm'}
+                      onClick={procedure begin
+                        if includes(selectedCoMakers, p['id']) then begin
+                          selectedCoMakers := filter(selectedCoMakers, cid => not (cid = p['id']));
+                        end else begin
+                          selectedCoMakers := push(selectedCoMakers, p['id']);
+                        end;
+                      end}
+                    >
+                      {if includes(selectedCoMakers, p['id']) then '✓ ' else '+ '}{p['name']} ({p['memberCode']})
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div class="field full">
+                <button class="btn btn-primary" type="submit" disabled={busy}>Submit Loan Application</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Live Amortization Quote</h2>
+                <div class="card-sub">Calculated server-side from active loan rules</div>
+              </div>
+            </div>
+            {LynIf(not truthy(quote), (
+              <div class="empty-state">Calculating loan quote...</div>
+            ), (
+              <div style="display:flex; flex-direction:column; gap:14px;">
+                <div class="grid grid-2">
+                  <div class="stat-card">
+                    <span class="stat-label">Monthly Payment</span>
+                    <span class="stat-value">₱{formatMoney(get(get(quote, 'quote'), 'monthlyPayment', 0))}</span>
+                  </div>
+                  <div class="stat-card">
+                    <span class="stat-label">Net Cash Proceeds</span>
+                    <span class="stat-value">₱{formatMoney(get(get(quote, 'quote'), 'netProceeds', 0))}</span>
+                    <span class="stat-note">Processing fee: ₱{formatMoney(get(get(quote, 'quote'), 'processingFee', 0))}</span>
+                  </div>
+                </div>
+                <table>
+                  <tbody>
+                    <tr><td>Total Interest ({get(get(quote, 'quote'), 'interestRateAnnual', 0)}% {get(get(quote, 'quote'), 'interestMethod', '')})</td><td class="num">₱{formatMoney(get(get(quote, 'quote'), 'totalInterest', 0))}</td></tr>
+                    <tr><td>Total Payable</td><td class="num"><strong>₱{formatMoney(get(get(quote, 'quote'), 'totalPayable', 0))}</strong></td></tr>
+                  </tbody>
+                </table>
+                <div class="table-wrap" style="max-height:260px; overflow-y:auto;">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Due Date</th>
+                        <th class="num">Principal</th>
+                        <th class="num">Interest</th>
+                        <th class="num">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {map(get(quote, 'schedule'), row =>
+                        <tr key={row['installment']}>
+                          <td>{row['installment']}</td>
+                          <td class="mono">{row['dueDate']}</td>
+                          <td class="num">₱{formatMoney(row['principal'])}</td>
+                          <td class="num">₱{formatMoney(row['interest'])}</td>
+                          <td class="num">₱{formatMoney(row['total'])}</td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ), (LynIf(activeTab = 'myloans', (
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">My Loan Applications & Repayment Schedules</h2>
+          </div>
+          {LynIf(count(data['myLoans']) = 0, (
+            <div class="empty-state">You have not applied for any loans yet.</div>
+          ), (
+            <div style="display:flex; flex-direction:column; gap:14px;">
+              {map(data['myLoans'], l =>
+                <div key={l['id']} class="card" style="background:var(--surface-alt);">
+                  <div class="card-header">
+                    <div>
+                      <strong>{l['loanNumber']}</strong> · {l['configName']}
+                      {LynIf(truthy(l['isAppliance']) and truthy(l['applianceName']), (<span class="badge badge-info" style="margin-left:8px;">{l['applianceName']}</span>), (null))}
+                      <div class="card-sub">{l['purpose']} · Applied {Copy(str(l['createdAt']), 1, 10)}</div>
+                    </div>
+                    <div class="row-actions">
+                      <span class={if (l['status'] = 'active') or (l['status'] = 'paid') then 'badge badge-success' else (if l['status'] = 'rejected' then 'badge badge-danger' else 'badge badge-warning')}>
+                        {l['status']}
+                      </span>
+                      {LynIf(count(l['schedule']) > 0, (
+                        <button type="button" class="btn btn-sm" onClick={procedure begin
+                          if expandedLoanId = l['id'] then begin
+                            expandedLoanId := 0;
+                          end else begin
+                            expandedLoanId := l['id'];
+                          end;
+                        end}>
+                          {if expandedLoanId = l['id'] then 'Hide Schedule' else 'View Schedule'}
+                        </button>
+                      ), (null))}
+                    </div>
+                  </div>
+
+                  <div class="grid grid-4" style="margin-bottom:10px;">
+                    <div><span class="card-sub">Principal</span><div><strong>₱{formatMoney(l['principal'])}</strong></div></div>
+                    <div><span class="card-sub">Monthly Due</span><div><strong>₱{formatMoney(l['monthlyPayment'])}</strong></div></div>
+                    <div><span class="card-sub">Remaining</span><div><strong>₱{formatMoney(l['remainingBalance'])}</strong></div></div>
+                    <div><span class="card-sub">Co-Makers</span><div><strong>{coalesce(join(map(filter(data['coMakerDetails'], c => c['loanId'] = l['id']), c => str(c['coMakerName']) + ' (' + str(c['status']) + ')'), ', '), 'None')}</strong></div></div>
+                  </div>
+
+                  {LynIf(truthy(l['rejectionReason']), (<div class="alert alert-danger" style="margin-bottom:10px;">{l['rejectionReason']}</div>), (null))}
+
+                  {LynIf(l['status'] = 'active', (
+                    <div class="row-actions">
+                      <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={procedure begin
+                        busy := true;
+                        let res := loansRepay(l['id'], 'savings');
+                        busy := false;
+                        if truthy(res['ok']) then begin
+                          feedbackTone := 'success';
+                          feedback := 'Installment payment recorded!';
+                          data := res['data'];
+                        end else begin
+                          feedbackTone := 'danger';
+                          feedback := coalesce(res['error'], 'Payment failed.');
+                        end;
+                      end}>Pay Next Installment from Savings</button>
+                    </div>
+                  ), (null))}
+
+                  {LynIf((expandedLoanId = l['id']) and (count(l['schedule']) > 0), (
+                    <div class="table-wrap" style="margin-top:12px;">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>#</th>
+                            <th>Due Date</th>
+                            <th class="num">Principal</th>
+                            <th class="num">Interest</th>
+                            <th class="num">Total Due</th>
+                            <th>Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {map(l['schedule'], row =>
+                            <tr key={row['installment']}>
+                              <td>{row['installment']}</td>
+                              <td class="mono">{row['dueDate']}</td>
+                              <td class="num">₱{formatMoney(row['principal'])}</td>
+                              <td class="num">₱{formatMoney(row['interest'])}</td>
+                              <td class="num">₱{formatMoney(row['total'])}</td>
+                              <td><span class={if truthy(row['paid']) then 'badge badge-success' else 'badge badge-warning'}>{if truthy(row['paid']) then 'Paid' else 'Due'}</span></td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  ), (null))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      ), (
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Co-Maker Guarantee Requests</h2>
+              <div class="card-sub">Loans where fellow members nominated you as a co-maker</div>
+            </div>
+          </div>
+          <div class="field" style="max-width:420px; margin-bottom:12px;">
+            <label for="cm-note">Optional Note for Response</label>
+            <input id="cm-note" value={coMakerNote} onInput={procedure(e) begin coMakerNote := e.target.value; end} placeholder="e.g., Confirmed borrower repayment capacity" />
+          </div>
+          {LynIf(count(data['incomingCoMaker']) = 0, (
+            <div class="empty-state">No co-maker requests assigned to you.</div>
+          ), (
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Loan #</th>
+                    <th>Borrower</th>
+                    <th class="num">Guaranteed Amount</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {map(data['incomingCoMaker'], r =>
+                    <tr key={r['id']}>
+                      <td class="mono">{r['loanNumber']}</td>
+                      <td>{r['borrowerName']}</td>
+                      <td class="num">₱{formatMoney(r['guaranteedAmount'])}</td>
+                      <td><span class={if r['status'] = 'accepted' then 'badge badge-success' else (if r['status'] = 'declined' then 'badge badge-danger' else 'badge badge-warning')}>{r['status']}</span></td>
+                      <td>
+                        {LynIf(r['status'] = 'pending', (
+                          <div class="row-actions">
+                            <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={procedure begin
+                              busy := true;
+                              let res := loansCoMakerDecision(r['id'], 'accept', str(coMakerNote));
+                              busy := false;
+                              if truthy(res['ok']) then begin
+                                coMakerNote := '';
+                                feedbackTone := 'success';
+                                feedback := 'Co-maker guarantee accepted.';
+                                data := res['data'];
+                              end else begin
+                                feedbackTone := 'danger';
+                                feedback := coalesce(res['error'], 'Could not update co-maker status.');
+                              end;
+                            end}>Accept</button>
+                            <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={procedure begin
+                              busy := true;
+                              let res := loansCoMakerDecision(r['id'], 'decline', str(coMakerNote));
+                              busy := false;
+                              if truthy(res['ok']) then begin
+                                coMakerNote := '';
+                                feedbackTone := 'success';
+                                feedback := 'Co-maker guarantee declined.';
+                                data := res['data'];
+                              end else begin
+                                feedbackTone := 'danger';
+                                feedback := coalesce(res['error'], 'Could not update co-maker status.');
+                              end;
+                            end}>Decline</button>
+                          </div>
+                        ), (
+                          <span class="muted">{coalesce(r['note'], 'Responded')}</span>
+                        ))}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          ))}
+        </div>
+      ))))}
+    </div>
+  );
+end;

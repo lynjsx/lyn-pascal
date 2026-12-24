@@ -1,0 +1,72 @@
+uses forum_format, forum_users_notify, forum_data, forum_auth, forum_ui, forum_comp_mod;
+
+// @Page('/mod')
+function ModIndex(props: TLynVal): TLynNode;
+var
+  user, counts, tabs, vol, openQ, resDis, resAct, mems, logs: TLynVal;
+  tab, q: AnsiString;
+begin
+  user := PageUser;
+  if not IsStaff(user) then LynPageNotFound;
+  counts := ModDashboardCounts;
+  tab := props.GetStr('tab', 'queue');
+  if (tab <> 'queue') and (tab <> 'resolved') and (tab <> 'users') and (tab <> 'log') then tab := 'queue';
+  q := props.GetStr('q', '');
+  LynPageTitle('Moderation · Agora');
+
+  tabs := LynArr([
+    LynObj([LynStr('key'), LynStr('queue'), LynStr('label'), LynStr('Flag queue (' + IntToStr(counts.GetInt('openFlags')) + ')')]),
+    LynObj([LynStr('key'), LynStr('resolved'), LynStr('label'), LynStr('Resolved')]),
+    LynObj([LynStr('key'), LynStr('users'), LynStr('label'), LynStr('Members')]),
+    LynObj([LynStr('key'), LynStr('log'), LynStr('label'), LynStr('Audit log')])
+  ]);
+  vol := PostVolume(30);
+
+  if tab = 'users' then mems := AdminUserList(q, 'recent') else mems := LynArr;
+  if tab = 'log' then logs := ModLogList(80) else logs := LynArr;
+  if tab = 'resolved' then
+  begin
+    resDis := ReportQueue('dismissed');
+    resAct := ReportQueue('actioned');
+  end
+  else
+  begin
+    resDis := LynArr;
+    resAct := LynArr;
+  end;
+  if tab = 'queue' then openQ := ReportQueue('open') else openQ := LynArr;
+
+  Result := (
+    <div class="content-wide">
+      <div class="page-head">
+        <h1>Moderation</h1>
+        <span class="muted">Signed in as {user['role']}</span>
+      </div>
+      <div class="mod-overview">
+        <div class="stat-row">
+          <Stat label="open flags" value={IntToStr(counts.GetInt('openFlags'))} />
+          <Stat label="hidden posts" value={IntToStr(counts.GetInt('hiddenPosts'))} />
+          <Stat label="suspended" value={IntToStr(counts.GetInt('suspended'))} />
+          <Stat label="new members, 7 days" value={IntToStr(counts.GetInt('newUsers'))} />
+          <Stat label="staff actions, 7 days" value={IntToStr(counts.GetInt('actions7d'))} />
+        </div>
+        <section class="card">
+          <Bars values={vol} label="Posts per day, last 30 days" />
+        </section>
+      </div>
+      <nav class="tabs" aria-label="Moderation sections">
+        {map(tabs, t =>
+          <a class={if tab = t.GetStr('key') then 'tab on' else 'tab'} href={'/mod?tab=' + t.GetStr('key')}>{t['label']}</a>
+        )}
+      </nav>
+      {if tab = 'users' then
+        <MemberAdmin initial={mems} initialQuery={q} isAdmin={user.GetStr('role') = 'admin'} viewerId={user.GetInt('id')} />
+       else if tab = 'log' then
+        <AuditLog entries={logs} />
+       else if tab = 'resolved' then
+        <ResolvedList items={resDis} actioned={resAct} />
+       else
+        <FlagQueue initial={openQ} />}
+    </div>
+  );
+end;

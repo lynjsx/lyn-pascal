@@ -1,0 +1,46 @@
+uses site_catalog;
+
+// @Page('/products/:sku')
+function Product(props: TLynVal): TLynNode;
+var
+  sku, priceText: AnsiString;
+  cat, prod, qty, cart: TLynVal;
+begin
+  sku := props.GetStr('sku', '');
+  if sku = 'tea' then
+    LynPageRedirect('/products/green-tea');
+
+  cat := catalog;
+  if not cat.Has(sku) then
+    LynPageNotFound;
+
+  prod := cat[sku];
+  priceText := money(prod.GetInt('price'));
+  LynPageTitle(prod.GetStr('name'));
+  qty := state(1);
+  cart := context('cart', LynObj);
+
+  Result := (
+    <article>
+      <h1>{prod['name']}</h1>
+      <p>{prod['about']}</p>
+      <p>
+        <button onClick={procedure begin qty := max(1, qty - 1); end}>-</button>
+        {qty}
+        <button onClick={procedure begin qty := qty + 1; end}>+</button>
+        {' '}{priceText} each
+        {' '}<button
+          class="add"
+          onClick={procedure begin
+            let cur := coalesce(cart[sku], 0);
+            let nxt := merge(cart, {});
+            nxt[sku] := cur + qty;
+            cart := nxt;
+          end}
+        >Add to cart</button>
+      </p>
+      <p class="in-cart">{if coalesce(cart[sku], 0) > 0 then cart[sku] + ' in your cart' else ''}</p>
+      <p><a href="/products">Back to products</a></p>
+    </article>
+  );
+end;

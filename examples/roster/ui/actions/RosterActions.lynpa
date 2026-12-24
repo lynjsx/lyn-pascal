@@ -1,0 +1,1439 @@
+// @Unit('roster_actions')
+uses roster_scheduler;
+
+function strip_emp_secret(const row: TLynVal): TLynVal;
+var
+  clean: TLynVal;
+  nm, initStr: AnsiString;
+begin
+  if row.IsNull then Exit(LynNull);
+  clean := row.Clone;
+  clean.Del('password_hash');
+  nm := clean.GetStr('name', 'SG');
+  initStr := UpperCase(Copy(nm, 1, 2));
+  clean['initials'] := LynStr(initStr);
+  clean['role_upper'] := LynStr(UpperCase(clean.GetStr('role', 'staff')));
+  Result := clean;
+end;
+
+function current_persona: TLynVal;
+var
+  u, first: TLynVal;
+  signedOut: Boolean;
+begin
+  signedOut := LynSessionGet('roster_signed_out', LynBool(False)).AsBool(False);
+  u := LynAuthUser;
+  if not u.IsNull then
+  begin
+    first := DbTable('employees').Where('id', u['id']).Where('active', LynInt(1)).First;
+    if not first.IsNull then
+    begin
+      Exit(strip_emp_secret(first));
+    end;
+  end;
+
+  // While developing, the first visit from this computer is the Operations Manager. Everybody else gets the sign-in page
+  if signedOut or not LynAuthDemoAllowed then Exit(LynNull);
+  first := DbTable('employees').Where('role', LynStr('manager')).OrderBy('id', 'ASC').First;
+  if first.IsNull then
+    first := DbTable('employees').OrderBy('id', 'ASC').First;
+  if first.IsNull then Exit(LynNull);
+
+  Result := strip_emp_secret(first);
+  if not LynAuthDemo(Result) then Result := LynNull;
+end;
+
+function demo_accounts: TLynVal;
+var
+  rows: TLynVal;
+  i: SizeInt;
+begin
+  Result := LynArr;
+  if not LynAuthDemoAllowed then Exit;
+  rows := DbTable('employees').Where('active', LynInt(1)).OrderBy('id', 'ASC').Get;
+  for i := 0 to rows.Len - 1 do
+    Result.Push(strip_emp_secret(rows.At[i]));
+end;
+
+function get_theme: AnsiString;
+begin
+  Result := LynSessionGet('roster_theme', LynStr('light')).AsStr('light');
+end;
+
+// @Rpc
+// @Public
+function set_theme(const nextTheme: AnsiString): AnsiString;
+var
+  t: AnsiString;
+begin
+  if LowerCase(Trim(nextTheme)) = 'dark' then t := 'dark' else t := 'light';
+  LynSessionSet('roster_theme', LynStr(t));
+  Result := t;
+end;
+
+// @Rpc
+// @Public
+function switch_persona(employeeId: Int64): TLynVal;
+var
+  emp, clean: TLynVal;
+begin
+  emp := DbTable('employees').Where('id', LynInt(employeeId)).First;
+  if emp.IsNull then
+    LynThrow(404, 'Employee account not found.');
+  clean := strip_emp_secret(emp);
+  if not LynAuthDemo(clean) then LynThrow(403, 'Without a password this works only while developing, on this computer.');
+  Result := clean;
+end;
+
+// @Rpc
+// @Public
+// @RateLimit(10, 60)
+function sign_in_employee(const email, password: AnsiString): TLynVal;
+var
+  cleanEmail: AnsiString;
+  emp: TLynVal;
+begin
+  cleanEmail := LowerCase(Trim(email));
+  if (cleanEmail = '') or (Pos('@', cleanEmail) <= 1) then
+    LynThrow(422, 'Please enter a valid work email address.');
+  if Length(password) < 4 then
+    LynThrow(422, 'Password must be at least 4 characters.');
+  emp := DbTable('employees').Where('email', LynStr(cleanEmail)).Where('active', LynInt(1)).First;
+  if not LynVerifyPassword(password, emp.GetStr('password_hash', '')) or emp.IsNull then
+    LynThrow(401, 'Invalid email or password.');
+  Result := strip_emp_secret(emp);
+  LynAuthLogin(Result);
+end;
+
+// @Rpc
+// @Public
+function sign_out_employee: Boolean;
+begin
+  LynAuthLogout;
+  LynSessionSet('roster_signed_out', LynBool(True));
+  Result := True;
+end;
+
+function pending_approvals_count: Int64;
+begin
+  Result := DbTable('swap_requests').Where('status', LynStr('pending')).Count +
+            DbTable('time_off').Where('status', LynStr('pending')).Count;
+end;
+
+function require_manager: TLynVal;
+var
+  u: TLynVal;
+  r: AnsiString;
+begin
+  u := current_persona;
+  if u.IsNull then
+    LynThrow(401, 'Please sign in first.');
+  r := LowerCase(u.GetStr('role', ''));
+  if (r <> 'manager') and (r <> 'lead') and (r <> 'admin') then
+    LynThrow(403, 'Manager or Lead role required for this action.');
+  Result := u;
+end;
+
+{ What people earn is for who plans the roster, and for Lyn Admin, which asked for a sign-in of its own }
+function pay_is_shown: Boolean;
+begin
+  Result := (Pos('/_lyn/admin/', GCurrentRequest.Path) = 1) or includes(LynArr([LynStr('manager'), LynStr('lead'), LynStr('admin')]), LynStr(LowerCase(LynAuthUser.GetStr('role'))));
+end;
+
+function roster_ucfirst(const s: AnsiString): AnsiString;
+begin
+  if s = '' then Exit('');
+  if s = 'on_call' then Exit('On-Call');
+  Result := UpperCase(Copy(s, 1, 1)) + Copy(s, 2, Length(s));
+end;
+
+// @Rpc
+// @Auth
+// @Admin(group='Roster', type='table', title='Weekly Roster Overview', order=1)
+// @Field('week', required=false, input='date', help='The Monday of the week, otherwise this week')
+function list_week_roster(const week: AnsiString): TLynVal;
+var
+  monday, sunday, wd, dKey, eidKey, stStatus: AnsiString;
+  days, departments, deptById, employees, shifts, approvedOff: TLynVal;
+  offByEmpDate, empShifts, openByDate, dailyAssigned, dailyOpen: TLynVal;
+  empRows, coverage, d, e, s, off, item, dept, dayObj, byDate, list, empOff: TLynVal;
+  totalAssigned, totalOpen, totalDraft, totalPublished, targetPerDay, aCnt, oCnt, shortfall, covPct: Int64;
+  totalHours, totalOvertime, totalCost, hrs, cap, reg, ot, rate, cost, shHrs: Double;
+  utilPct, utilBarPct: Int64;
+  i, j: SizeInt;
+  eid: Int64;
+begin
+  monday := roster_monday_of(week);
+  sunday := roster_add_days(monday, 6);
+  days := roster_week_days(monday);
+
+  departments := DbTable('departments').OrderBy('id', 'ASC').Get;
+  deptById := LynObj;
+  targetPerDay := 0;
+  for i := 0 to departments.Len - 1 do
+  begin
+    d := departments.At[i];
+    deptById[IntToStr(d.GetInt('id'))] := d;
+    targetPerDay := targetPerDay + d.GetInt('min_daily_staff', 0);
+  end;
+
+  employees := DbTable('employees')
+    .Where('active', LynInt(1))
+    .OrderBy('department_id', 'ASC')
+    .OrderBy('name', 'ASC')
+    .Get;
+
+  shifts := DbTable('shifts')
+    .Where('work_date', '>=', LynStr(monday))
+    .Where('work_date', '<=', LynStr(sunday))
+    .OrderBy('work_date', 'ASC')
+    .OrderBy('start_time', 'ASC')
+    .Get;
+
+  approvedOff := DbTable('time_off')
+    .Where('status', LynStr('approved'))
+    .Where('start_date', '<=', LynStr(sunday))
+    .Where('end_date', '>=', LynStr(monday))
+    .Get;
+
+  offByEmpDate := LynObj;
+  for i := 0 to approvedOff.Len - 1 do
+  begin
+    off := approvedOff.At[i];
+    eidKey := IntToStr(off.GetInt('employee_id'));
+    if not offByEmpDate.Has(eidKey) then offByEmpDate[eidKey] := LynObj;
+    empOff := offByEmpDate[eidKey];
+    for j := 0 to days.Len - 1 do
+    begin
+      dKey := days.At[j].GetStr('date');
+      if (dKey >= off.GetStr('start_date')) and (dKey <= off.GetStr('end_date')) then
+        empOff[dKey] := LynStr(UpperCase(off.GetStr('type', 'pto')));
+    end;
+    offByEmpDate[eidKey] := empOff;
+  end;
+
+  empShifts := LynObj;
+  openByDate := LynObj;
+  dailyAssigned := LynObj;
+  dailyOpen := LynObj;
+  for i := 0 to days.Len - 1 do
+    openByDate[days.At[i].GetStr('date')] := LynArr;
+
+  totalAssigned := 0;
+  totalOpen := 0;
+  totalDraft := 0;
+  totalPublished := 0;
+
+  for i := 0 to shifts.Len - 1 do
+  begin
+    s := shifts.At[i];
+    if deptById.Has(IntToStr(s.GetInt('department_id'))) then
+      dept := deptById[IntToStr(s.GetInt('department_id'))]
+    else
+      dept := LynObj([LynStr('code'), LynStr('GEN'), LynStr('name'), LynStr('General'), LynStr('color'), LynStr('#64748b')]);
+
+    shHrs := roster_paid_hours(s.GetStr('start_time'), s.GetStr('end_time'), Integer(s.GetInt('break_mins', 0)));
+    stStatus := s.GetStr('status', 'draft');
+    wd := s.GetStr('work_date');
+
+    item := LynObj([
+      LynStr('id'), s['id'],
+      LynStr('employee_id'), LynInt(s.GetInt('employee_id', 0)),
+      LynStr('department_id'), s['department_id'],
+      LynStr('dept_code'), dept['code'],
+      LynStr('dept_name'), dept['name'],
+      LynStr('dept_color'), dept['color'],
+      LynStr('work_date'), LynStr(wd),
+      LynStr('start_time'), s['start_time'],
+      LynStr('end_time'), s['end_time'],
+      LynStr('break_mins'), s['break_mins'],
+      LynStr('hours'), LynFloat(shHrs),
+      LynStr('shift_type'), s['shift_type'],
+      LynStr('shift_type_label'), LynStr(roster_ucfirst(s.GetStr('shift_type', 'morning'))),
+      LynStr('status'), LynStr(stStatus),
+      LynStr('notes'), s['notes']
+    ]);
+
+    if stStatus = 'draft' then Inc(totalDraft)
+    else if stStatus = 'published' then Inc(totalPublished);
+
+    if s['employee_id'].IsNull or (s.GetInt('employee_id', 0) <= 0) then
+    begin
+      Inc(totalOpen);
+      if openByDate.Has(wd) then
+      begin
+        list := openByDate[wd];
+        list.Push(item);
+        openByDate[wd] := list;
+      end;
+      dailyOpen[wd] := LynInt(dailyOpen.GetInt(wd, 0) + 1);
+    end
+    else
+    begin
+      Inc(totalAssigned);
+      eidKey := IntToStr(s.GetInt('employee_id'));
+      if not empShifts.Has(eidKey) then empShifts[eidKey] := LynObj;
+      byDate := empShifts[eidKey];
+      if not byDate.Has(wd) then byDate[wd] := LynArr;
+      list := byDate[wd];
+      list.Push(item);
+      byDate[wd] := list;
+      empShifts[eidKey] := byDate;
+      dailyAssigned[wd] := LynInt(dailyAssigned.GetInt(wd, 0) + 1);
+    end;
+  end;
+
+  totalHours := 0.0;
+  totalOvertime := 0.0;
+  totalCost := 0.0;
+  empRows := LynArr;
+
+  for i := 0 to employees.Len - 1 do
+  begin
+    e := strip_emp_secret(employees.At[i]);
+    eid := e.GetInt('id');
+    eidKey := IntToStr(eid);
+    if deptById.Has(IntToStr(e.GetInt('department_id'))) then
+      dept := deptById[IntToStr(e.GetInt('department_id'))]
+    else
+      dept := LynObj([LynStr('code'), LynStr('GEN'), LynStr('name'), LynStr('General'), LynStr('color'), LynStr('#64748b')]);
+
+    hrs := 0.0;
+    byDate := LynObj;
+    for j := 0 to days.Len - 1 do
+    begin
+      dKey := days.At[j].GetStr('date');
+      if empShifts.Has(eidKey) and empShifts[eidKey].Has(dKey) then
+        list := empShifts[eidKey][dKey]
+      else
+        list := LynArr;
+      byDate[dKey] := list;
+      if list.Len > 0 then
+        for aCnt := 0 to list.Len - 1 do
+          hrs := hrs + list.At[aCnt].GetFloat('hours', 0.0);
+    end;
+
+    hrs := roster_round1(hrs);
+    cap := e.GetFloat('max_hours_week', 40.0);
+    if hrs <= cap then reg := hrs else reg := cap;
+    if hrs > cap then ot := roster_round1(hrs - cap) else ot := 0.0;
+    rate := e.GetFloat('hourly_rate', 28.0);
+    cost := roster_round2((reg * rate) + (ot * rate * 1.5));
+    totalHours := totalHours + hrs;
+    totalOvertime := totalOvertime + ot;
+    totalCost := totalCost + cost;
+
+    if cap > 0 then utilPct := Round((hrs / cap) * 100.0) else utilPct := 0;
+    if utilPct > 100 then utilBarPct := 100 else utilBarPct := utilPct;
+
+    if offByEmpDate.Has(eidKey) then empOff := offByEmpDate[eidKey] else empOff := LynObj;
+
+    empRows.Push(LynObj([
+      LynStr('id'), LynInt(eid),
+      LynStr('name'), e['name'],
+      LynStr('email'), e['email'],
+      LynStr('role'), e['role'],
+      LynStr('title'), e['title'],
+      LynStr('department_id'), e['department_id'],
+      LynStr('dept_code'), dept['code'],
+      LynStr('dept_name'), dept['name'],
+      LynStr('dept_color'), dept['color'],
+      LynStr('hourly_rate'), LynFloat(rate),
+      LynStr('max_hours_week'), e['max_hours_week'],
+      LynStr('skills'), e['skills'],
+      LynStr('search_blob'), LynStr(LowerCase(e.GetStr('name') + ' ' + e.GetStr('title') + ' ' + e.GetStr('skills'))),
+      LynStr('week_hours'), LynFloat(hrs),
+      LynStr('overtime_hours'), LynFloat(ot),
+      LynStr('week_cost'), LynFloat(cost),
+      LynStr('util_pct'), LynInt(utilPct),
+      LynStr('util_bar_pct'), LynInt(utilBarPct),
+      LynStr('shifts'), byDate,
+      LynStr('off'), empOff
+    ]));
+  end;
+
+  coverage := LynArr;
+  for i := 0 to days.Len - 1 do
+  begin
+    dayObj := days.At[i];
+    dKey := dayObj.GetStr('date');
+    aCnt := dailyAssigned.GetInt(dKey, 0);
+    oCnt := dailyOpen.GetInt(dKey, 0);
+    if targetPerDay > aCnt then shortfall := targetPerDay - aCnt else shortfall := 0;
+    if targetPerDay > 0 then covPct := Round((aCnt / targetPerDay) * 100.0) else covPct := 100;
+    if covPct > 100 then covPct := 100;
+    coverage.Push(LynObj([
+      LynStr('date'), LynStr(dKey),
+      LynStr('assigned'), LynInt(aCnt),
+      LynStr('open'), LynInt(oCnt),
+      LynStr('target'), LynInt(targetPerDay),
+      LynStr('shortfall'), LynInt(shortfall),
+      LynStr('bar_pct'), LynInt(covPct)
+    ]));
+  end;
+
+  if not pay_is_shown then
+  begin
+    totalCost := 0;
+    for i := 0 to empRows.Len - 1 do
+    begin
+      e := empRows.At[i];
+      e['hourly_rate'] := LynNull;
+      e['week_cost'] := LynNull;
+      e['email'] := LynStr('');
+    end;
+  end;
+
+  Result := LynObj([
+    LynStr('week'), LynStr(monday),
+    LynStr('year'), LynInt(StrToIntDef(Copy(monday, 1, 4), YearOf(Date))),
+    LynStr('prevWeek'), LynStr(roster_shift_week(monday, -1)),
+    LynStr('nextWeek'), LynStr(roster_shift_week(monday, 1)),
+    LynStr('weekLabel'), LynStr(roster_week_range_label(monday)),
+    LynStr('days'), days,
+    LynStr('departments'), departments,
+    LynStr('employees'), empRows,
+    LynStr('openShifts'), openByDate,
+    LynStr('coverage'), coverage,
+    LynStr('summary'), LynObj([
+      LynStr('assigned'), LynInt(totalAssigned),
+      LynStr('open'), LynInt(totalOpen),
+      LynStr('draft'), LynInt(totalDraft),
+      LynStr('published'), LynInt(totalPublished),
+      LynStr('hours'), LynFloat(roster_round1(totalHours)),
+      LynStr('overtime'), LynFloat(roster_round1(totalOvertime)),
+      LynStr('cost'), LynFloat(roster_round2(totalCost)),
+      LynStr('cost_int_fmt'), LynStr(LynFormatFloat('#,##0', roster_round2(totalCost)))
+    ])
+  ]);
+end;
+
+// @Rpc
+// @Auth
+function get_week_forecast(const week: AnsiString): TLynVal;
+var
+  monday, sunday, wd, eidKey: AnsiString;
+  days, depts, emps, empMap, shifts, byDay, dailyArr, empHours, s, emp, dObj: TLynVal;
+  totalTargetPerDay, openCount, draftCount, publishedCount, otEmployees, understaffedDays, budgetPct: Int64;
+  totalBudget, projectedCost, overtimeHours, hrs, cap, rate, reg, ot: Double;
+  i: SizeInt;
+  p: TLynPair;
+begin
+  monday := roster_monday_of(week);
+  sunday := roster_add_days(monday, 6);
+  days := roster_week_days(monday);
+
+  depts := DbTable('departments').OrderBy('id', 'ASC').Get;
+  emps := DbTable('employees').Get;
+  empMap := LynObj;
+  for i := 0 to emps.Len - 1 do
+    empMap[IntToStr(emps.At[i].GetInt('id'))] := emps.At[i];
+
+  shifts := DbTable('shifts')
+    .Where('work_date', '>=', LynStr(monday))
+    .Where('work_date', '<=', LynStr(sunday))
+    .Get;
+
+  totalTargetPerDay := 0;
+  totalBudget := 0.0;
+  for i := 0 to depts.Len - 1 do
+  begin
+    totalTargetPerDay := totalTargetPerDay + depts.At[i].GetInt('min_daily_staff', 0);
+    totalBudget := totalBudget + depts.At[i].GetFloat('weekly_budget', 0.0);
+  end;
+
+  byDay := LynObj;
+  for i := 0 to days.Len - 1 do
+  begin
+    wd := days.At[i].GetStr('date');
+    byDay[wd] := LynObj([
+      LynStr('date'), LynStr(wd),
+      LynStr('dow'), days.At[i]['dow'],
+      LynStr('assigned'), LynInt(0),
+      LynStr('open'), LynInt(0),
+      LynStr('target'), LynInt(totalTargetPerDay)
+    ]);
+  end;
+
+  empHours := LynObj;
+  openCount := 0;
+  draftCount := 0;
+  publishedCount := 0;
+
+  for i := 0 to shifts.Len - 1 do
+  begin
+    s := shifts.At[i];
+    wd := s.GetStr('work_date');
+    if s.GetStr('status') = 'draft' then Inc(draftCount)
+    else if s.GetStr('status') = 'published' then Inc(publishedCount);
+
+    if s['employee_id'].IsNull or (s.GetInt('employee_id', 0) <= 0) then
+    begin
+      Inc(openCount);
+      if byDay.Has(wd) then
+      begin
+        dObj := byDay[wd];
+        dObj['open'] := LynInt(dObj.GetInt('open', 0) + 1);
+        byDay[wd] := dObj;
+      end;
+      Continue;
+    end;
+
+    if byDay.Has(wd) then
+    begin
+      dObj := byDay[wd];
+      dObj['assigned'] := LynInt(dObj.GetInt('assigned', 0) + 1);
+      byDay[wd] := dObj;
+    end;
+    eidKey := IntToStr(s.GetInt('employee_id'));
+    hrs := empHours.GetFloat(eidKey, 0.0) + roster_paid_hours(s.GetStr('start_time'), s.GetStr('end_time'), Integer(s.GetInt('break_mins', 0)));
+    empHours[eidKey] := LynFloat(hrs);
+  end;
+
+  projectedCost := 0.0;
+  overtimeHours := 0.0;
+  otEmployees := 0;
+  for i := 0 to empHours.Len - 1 do
+  begin
+    p := LynPairAt(empHours, i);
+    if not empMap.Has(p.Key) then Continue;
+    emp := empMap[p.Key];
+    hrs := p.Val.AsFloat(0.0);
+    cap := emp.GetFloat('max_hours_week', 40.0);
+    rate := emp.GetFloat('hourly_rate', 28.0);
+    if hrs <= cap then reg := hrs else reg := cap;
+    if hrs > cap then
+    begin
+      ot := hrs - cap;
+      Inc(otEmployees);
+      overtimeHours := overtimeHours + ot;
+    end
+    else
+      ot := 0.0;
+    projectedCost := projectedCost + (reg * rate) + (ot * rate * 1.5);
+  end;
+
+  understaffedDays := 0;
+  dailyArr := LynArr;
+  for i := 0 to days.Len - 1 do
+  begin
+    dObj := byDay[days.At[i].GetStr('date')];
+    if dObj.GetInt('assigned', 0) < dObj.GetInt('target', 0) then
+      Inc(understaffedDays);
+    dailyArr.Push(dObj);
+  end;
+
+  if totalBudget > 0 then budgetPct := Round((projectedCost / totalBudget) * 100.0) else budgetPct := 0;
+
+  Result := LynObj([
+    LynStr('week'), LynStr(monday),
+    LynStr('weekLabel'), LynStr(roster_week_range_label(monday)),
+    LynStr('totalBudget'), LynFloat(roster_round2(totalBudget)),
+    LynStr('totalBudgetFmt'), LynStr(LynFormatFloat('#,##0', roster_round2(totalBudget))),
+    LynStr('projectedCost'), LynFloat(roster_round2(projectedCost)),
+    LynStr('projectedCostFmt'), LynStr(LynFormatFloat('#,##0', roster_round2(projectedCost))),
+    LynStr('budgetPct'), LynInt(budgetPct),
+    LynStr('overtimeHours'), LynFloat(roster_round1(overtimeHours)),
+    LynStr('overtimeEmployees'), LynInt(otEmployees),
+    LynStr('openCount'), LynInt(openCount),
+    LynStr('draftCount'), LynInt(draftCount),
+    LynStr('publishedCount'), LynInt(publishedCount),
+    LynStr('understaffedDays'), LynInt(understaffedDays),
+    LynStr('daily'), dailyArr
+  ]);
+end;
+
+// @Rpc
+// @Public
+function get_week_holidays(yearNum: Integer; const country: AnsiString): TLynVal;
+begin
+  Result := roster_holidays_for(yearNum, country);
+end;
+
+// @Rpc
+// @Auth
+function preview_shift_conflicts(employeeId: Int64; const workDate, startTime, endTime: AnsiString; breakMins: Integer; ignoreShiftId: Int64): TLynVal;
+var
+  res: TLynVal;
+  dt: TDateTime;
+begin
+  if (employeeId <= 0) or (not roster_parse_iso_date(workDate, dt)) then
+    Exit(LynObj([
+      LynStr('hard'), LynArr,
+      LynStr('warnings'), LynArr,
+      LynStr('hours'), LynFloat(roster_paid_hours(startTime, endTime, breakMins))
+    ]));
+  res := roster_check_conflicts(employeeId, workDate, startTime, endTime, breakMins, ignoreShiftId);
+  res['hours'] := LynFloat(roster_paid_hours(startTime, endTime, breakMins));
+  Result := res;
+end;
+
+// @Rpc
+// @Auth
+function save_shift(id, employeeId, departmentId: Int64; const workDate, startTime, endTime: AnsiString; breakMins: Integer; const shiftType, status, notes: AnsiString): TLynVal;
+var
+  actor, check, warnings, payload, empRow: TLynVal;
+  effStatus, empName, wDate, sTime, eTime, sType, stVal: AnsiString;
+  savedId: Int64;
+  dt: TDateTime;
+begin
+  actor := require_manager;
+  wDate := Trim(workDate);
+  sTime := Trim(startTime);
+  eTime := Trim(endTime);
+  sType := Trim(shiftType);
+  stVal := Trim(status);
+
+  if departmentId < 1 then LynThrow(422, 'Department is required.');
+  if not roster_parse_iso_date(wDate, dt) then LynThrow(422, 'Valid work date (YYYY-MM-DD) is required.');
+  if (Length(sTime) < 5) or (Length(eTime) < 5) then LynThrow(422, 'Start and end time (HH:MM) are required.');
+  if (breakMins < 0) or (breakMins > 180) then LynThrow(422, 'Break minutes must be between 0 and 180.');
+  if (sType <> 'morning') and (sType <> 'afternoon') and (sType <> 'night') and (sType <> 'on_call') then sType := 'morning';
+  if (stVal <> 'draft') and (stVal <> 'published') and (stVal <> 'open') and (stVal <> 'completed') then stVal := 'draft';
+
+  if employeeId <= 0 then effStatus := 'open'
+  else if stVal = 'open' then effStatus := 'draft'
+  else effStatus := stVal;
+
+  warnings := LynArr;
+  if employeeId > 0 then
+  begin
+    check := roster_check_conflicts(employeeId, wDate, sTime, eTime, breakMins, id);
+    if check['hard'].Len > 0 then
+      LynThrow(422, join(check['hard'], ' '));
+    warnings := check['warnings'];
+  end;
+
+  payload := LynObj([
+    LynStr('employee_id'), LynIfVal(employeeId > 0, LynInt(employeeId), LynNull),
+    LynStr('department_id'), LynInt(departmentId),
+    LynStr('work_date'), LynStr(wDate),
+    LynStr('start_time'), LynStr(sTime),
+    LynStr('end_time'), LynStr(eTime),
+    LynStr('break_mins'), LynInt(breakMins),
+    LynStr('shift_type'), LynStr(sType),
+    LynStr('status'), LynStr(effStatus),
+    LynStr('notes'), LynStr(Trim(notes))
+  ]);
+
+  LynDbInstance.BeginTx;
+  try
+    if id > 0 then
+    begin
+      DbTable('shifts').Where('id', LynInt(id)).Update(payload);
+      savedId := id;
+    end
+    else
+      savedId := DbTable('shifts').Insert(payload);
+    LynDbInstance.CommitTx;
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+
+  if employeeId > 0 then
+  begin
+    empRow := DbTable('employees').Where('id', LynInt(employeeId)).First;
+    empName := empRow.GetStr('name', 'Staff');
+  end
+  else
+    empName := 'Open Shift';
+
+  if id > 0 then
+    roster_audit(actor.GetStr('name'), 'update_shift', 'Updated ' + wDate + ' ' + sTime + '–' + eTime + ' (' + empName + ')')
+  else
+    roster_audit(actor.GetStr('name'), 'create_shift', 'Created ' + wDate + ' ' + sTime + '–' + eTime + ' (' + empName + ')');
+
+  Result := LynObj([LynStr('id'), LynInt(savedId), LynStr('warnings'), warnings]);
+end;
+
+// @Rpc
+// @Auth
+function delete_shift(id: Int64): Boolean;
+var
+  actor, shift: TLynVal;
+begin
+  actor := require_manager;
+  shift := DbTable('shifts').Where('id', LynInt(id)).First;
+  if shift.IsNull then LynThrow(404, 'Shift not found.');
+  LynDbInstance.BeginTx;
+  try
+    DbTable('swap_requests').Where('shift_id', LynInt(id)).Delete;
+    DbTable('shifts').Where('id', LynInt(id)).Delete;
+    LynDbInstance.CommitTx;
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+  roster_audit(actor.GetStr('name'), 'delete_shift', 'Deleted shift #' + IntToStr(id) + ' on ' + shift.GetStr('work_date') + ' (' + shift.GetStr('start_time') + '–' + shift.GetStr('end_time') + ')');
+  Result := True;
+end;
+
+// @Rpc
+// @Auth
+function claim_open_shift(shiftId: Int64): TLynVal;
+var
+  user, shift, check: TLynVal;
+  notes: AnsiString;
+begin
+  user := current_persona;
+  if user.IsNull then LynThrow(401, 'Sign in to claim open shifts.');
+  shift := DbTable('shifts').Where('id', LynInt(shiftId)).First;
+  if shift.IsNull or ((not shift['employee_id'].IsNull) and (shift.GetInt('employee_id', 0) > 0)) then
+    LynThrow(409, 'This open shift is no longer available.');
+
+  check := roster_check_conflicts(user.GetInt('id'), shift.GetStr('work_date'), shift.GetStr('start_time'), shift.GetStr('end_time'), Integer(shift.GetInt('break_mins', 0)), 0);
+  if check['hard'].Len > 0 then
+    LynThrow(422, join(check['hard'], ' '));
+
+  notes := Trim(shift.GetStr('notes', '') + ' [Claimed by ' + user.GetStr('name') + ']');
+  DbTable('shifts').Where('id', LynInt(shiftId)).Update(LynObj([
+    LynStr('employee_id'), user['id'],
+    LynStr('status'), LynStr('published'),
+    LynStr('notes'), LynStr(notes)
+  ]));
+  roster_audit(user.GetStr('name'), 'claim_shift', 'Claimed open shift on ' + shift.GetStr('work_date') + ' (' + shift.GetStr('start_time') + '–' + shift.GetStr('end_time') + ')');
+  Result := LynObj([LynStr('claimed'), LynBool(True), LynStr('warnings'), check['warnings']]);
+end;
+
+// @Rpc
+// @Auth
+function publish_week(const week: AnsiString): Int64;
+var
+  actor: TLynVal;
+  monday, sunday: AnsiString;
+  cnt: Integer;
+begin
+  actor := require_manager;
+  monday := roster_monday_of(week);
+  sunday := roster_add_days(monday, 6);
+  cnt := DbTable('shifts')
+    .Where('work_date', '>=', LynStr(monday))
+    .Where('work_date', '<=', LynStr(sunday))
+    .Where('status', LynStr('draft'))
+    .WhereNotNull('employee_id')
+    .Update(LynObj([LynStr('status'), LynStr('published')]));
+  roster_audit(actor.GetStr('name'), 'publish_week', 'Published ' + IntToStr(cnt) + ' draft shift(s) for week of ' + monday);
+  Result := cnt;
+end;
+
+// @Rpc
+// @Auth
+function copy_previous_week(const targetWeek: AnsiString): TLynVal;
+var
+  actor, prevShifts, s, check, empVal: TLynVal;
+  monday, prevMon, prevSun, newDate, effSt: AnsiString;
+  copied, skipped: Int64;
+  i: SizeInt;
+  empId: Int64;
+begin
+  actor := require_manager;
+  monday := roster_monday_of(targetWeek);
+  prevMon := roster_shift_week(monday, -1);
+  prevSun := roster_add_days(prevMon, 6);
+
+  prevShifts := DbTable('shifts')
+    .Where('work_date', '>=', LynStr(prevMon))
+    .Where('work_date', '<=', LynStr(prevSun))
+    .Get;
+
+  copied := 0;
+  skipped := 0;
+  LynDbInstance.BeginTx;
+  try
+    for i := 0 to prevShifts.Len - 1 do
+    begin
+      s := prevShifts.At[i];
+      newDate := roster_add_days(s.GetStr('work_date'), 7);
+      if s['employee_id'].IsNull or (s.GetInt('employee_id', 0) <= 0) then
+      begin
+        empId := 0;
+        empVal := LynNull;
+        effSt := 'open';
+      end
+      else
+      begin
+        empId := s.GetInt('employee_id');
+        check := roster_check_conflicts(empId, newDate, s.GetStr('start_time'), s.GetStr('end_time'), Integer(s.GetInt('break_mins', 0)), 0);
+        if check['hard'].Len > 0 then
+        begin
+          Inc(skipped);
+          Continue;
+        end;
+        empVal := LynInt(empId);
+        effSt := 'draft';
+      end;
+
+      DbTable('shifts').Insert(LynObj([
+        LynStr('employee_id'), empVal,
+        LynStr('department_id'), s['department_id'],
+        LynStr('work_date'), LynStr(newDate),
+        LynStr('start_time'), s['start_time'],
+        LynStr('end_time'), s['end_time'],
+        LynStr('break_mins'), s['break_mins'],
+        LynStr('shift_type'), s['shift_type'],
+        LynStr('status'), LynStr(effSt),
+        LynStr('notes'), s['notes']
+      ]));
+      Inc(copied);
+    end;
+    LynDbInstance.CommitTx;
+  except
+    LynDbInstance.RollbackTx;
+    raise;
+  end;
+
+  roster_audit(actor.GetStr('name'), 'copy_week', 'Copied ' + IntToStr(copied) + ' shift(s) from ' + prevMon + ' to ' + monday + ' (' + IntToStr(skipped) + ' skipped due to conflicts)');
+  Result := LynObj([LynStr('copied'), LynInt(copied), LynStr('skipped'), LynInt(skipped)]);
+end;
+
+// @Rpc
+// @Auth
+// @Admin(group='Operations', type='table', title='Swaps & Time-Off Queue', order=2)
+function list_requests: TLynVal;
+var
+  empsRaw, empMap, empList, deptsRaw, deptMap, swapsRaw, swaps, offRaw, timeOff, user, myShifts, rows: TLynVal;
+  r, o, shift, req, tgt, dept, emp, s: TLynVal;
+  pendingSwaps, pendingOff: Int64;
+  todayStr, tgtName, shDate, shTime, st: AnsiString;
+  i: SizeInt;
+begin
+  empsRaw := DbTable('employees').OrderBy('name', 'ASC').Get;
+  empMap := LynObj;
+  empList := LynArr;
+  for i := 0 to empsRaw.Len - 1 do
+  begin
+    emp := strip_emp_secret(empsRaw.At[i]);
+    empMap[IntToStr(emp.GetInt('id'))] := emp;
+    empList.Push(emp);
+  end;
+
+  deptsRaw := DbTable('departments').Get;
+  deptMap := LynObj;
+  for i := 0 to deptsRaw.Len - 1 do
+    deptMap[IntToStr(deptsRaw.At[i].GetInt('id'))] := deptsRaw.At[i];
+
+  swapsRaw := DbTable('swap_requests').OrderBy('created_at', 'DESC').Limit(40).Get;
+  swaps := LynArr;
+  pendingSwaps := 0;
+  for i := 0 to swapsRaw.Len - 1 do
+  begin
+    r := swapsRaw.At[i];
+    shift := DbTable('shifts').Where('id', r['shift_id']).First;
+    if empMap.Has(IntToStr(r.GetInt('requester_id'))) then req := empMap[IntToStr(r.GetInt('requester_id'))]
+    else req := LynObj([LynStr('name'), LynStr('Unknown')]);
+
+    if (not r['target_employee_id'].IsNull) and (r.GetInt('target_employee_id', 0) > 0) and empMap.Has(IntToStr(r.GetInt('target_employee_id'))) then
+      tgtName := empMap[IntToStr(r.GetInt('target_employee_id'))].GetStr('name', 'Unknown')
+    else
+      tgtName := 'Open to Anyone';
+
+    if (not shift.IsNull) and deptMap.Has(IntToStr(shift.GetInt('department_id'))) then
+      dept := deptMap[IntToStr(shift.GetInt('department_id'))]
+    else
+      dept := LynObj([LynStr('code'), LynStr('GEN'), LynStr('color'), LynStr('#64748b')]);
+
+    if not shift.IsNull then
+    begin
+      shDate := shift.GetStr('work_date');
+      shTime := shift.GetStr('start_time') + '–' + shift.GetStr('end_time');
+    end
+    else
+    begin
+      shDate := '—';
+      shTime := '—';
+    end;
+
+    st := r.GetStr('status', 'pending');
+    if st = 'pending' then Inc(pendingSwaps);
+
+    swaps.Push(LynObj([
+      LynStr('id'), r['id'],
+      LynStr('shift_id'), r['shift_id'],
+      LynStr('shift_date'), LynStr(shDate),
+      LynStr('shift_time'), LynStr(shTime),
+      LynStr('dept_code'), dept['code'],
+      LynStr('dept_color'), dept['color'],
+      LynStr('requester_name'), req['name'],
+      LynStr('target_name'), LynStr(tgtName),
+      LynStr('reason'), r['reason'],
+      LynStr('status'), LynStr(st),
+      LynStr('status_upper'), LynStr(UpperCase(st)),
+      LynStr('reviewed_by'), r['reviewed_by']
+    ]));
+  end;
+
+  offRaw := DbTable('time_off').OrderBy('created_at', 'DESC').Limit(40).Get;
+  timeOff := LynArr;
+  pendingOff := 0;
+  for i := 0 to offRaw.Len - 1 do
+  begin
+    o := offRaw.At[i];
+    if empMap.Has(IntToStr(o.GetInt('employee_id'))) then emp := empMap[IntToStr(o.GetInt('employee_id'))]
+    else emp := LynObj([LynStr('name'), LynStr('Unknown')]);
+    st := o.GetStr('status', 'pending');
+    if st = 'pending' then Inc(pendingOff);
+    timeOff.Push(LynObj([
+      LynStr('id'), o['id'],
+      LynStr('employee_id'), o['employee_id'],
+      LynStr('employee_name'), emp['name'],
+      LynStr('start_date'), o['start_date'],
+      LynStr('end_date'), o['end_date'],
+      LynStr('type'), o['type'],
+      LynStr('type_upper'), LynStr(UpperCase(o.GetStr('type', 'pto'))),
+      // Why somebody is away is for them and for who decides about it
+      LynStr('reason'), LynIfVal(pay_is_shown or (o.GetInt('employee_id') = LynAuthId.AsInt), o['reason'], LynStr('')),
+      LynStr('status'), LynStr(st),
+      LynStr('status_upper'), LynStr(UpperCase(st)),
+      LynStr('reviewed_by'), o['reviewed_by']
+    ]));
+  end;
+
+  user := current_persona;
+  myShifts := LynArr;
+  if not user.IsNull then
+  begin
+    todayStr := roster_format_iso_date(Date);
+    rows := DbTable('shifts')
+      .Where('employee_id', user['id'])
+      .Where('work_date', '>=', LynStr(todayStr))
+      .OrderBy('work_date', 'ASC')
+      .Limit(20)
+      .Get;
+    for i := 0 to rows.Len - 1 do
+    begin
+      s := rows.At[i];
+      myShifts.Push(LynObj([
+        LynStr('id'), s['id'],
+        LynStr('label'), LynStr(s.GetStr('work_date') + ' (' + s.GetStr('start_time') + '–' + s.GetStr('end_time') + ')')
+      ]));
+    end;
+  end;
+
+  Result := LynObj([
+    LynStr('swaps'), swaps,
+    LynStr('timeOff'), timeOff,
+    LynStr('myShifts'), myShifts,
+    LynStr('employees'), empList,
+    LynStr('pendingCount'), LynInt(pendingSwaps + pendingOff)
+  ]);
+end;
+
+// @Rpc
+// @Auth
+function create_swap_request(shiftId, targetEmployeeId: Int64; const reason: AnsiString): Int64;
+var
+  user, shift: TLynVal;
+  cleanReason: AnsiString;
+begin
+  user := current_persona;
+  if user.IsNull then LynThrow(401, 'Sign in to request a swap.');
+  cleanReason := Trim(reason);
+  if shiftId < 1 then LynThrow(422, 'Please select a shift to swap.');
+  if (Length(cleanReason) < 3) or (Length(cleanReason) > 240) then
+    LynThrow(422, 'Reason must be between 3 and 240 characters.');
+  shift := DbTable('shifts').Where('id', LynInt(shiftId)).First;
+  if shift.IsNull then LynThrow(404, 'Selected shift does not exist.');
+
+  Result := DbTable('swap_requests').Insert(LynObj([
+    LynStr('shift_id'), LynInt(shiftId),
+    LynStr('requester_id'), user['id'],
+    LynStr('target_employee_id'), LynIfVal(targetEmployeeId > 0, LynInt(targetEmployeeId), LynNull),
+    LynStr('reason'), LynStr(cleanReason),
+    LynStr('status'), LynStr('pending'),
+    LynStr('reviewed_by'), LynNull,
+    LynStr('created_at'), LynInt(DateTimeToUnix(Now, False))
+  ]));
+  roster_audit(user.GetStr('name'), 'request_swap', 'Requested swap for shift on ' + shift.GetStr('work_date') + ' (' + shift.GetStr('start_time') + '–' + shift.GetStr('end_time') + ')');
+end;
+
+// @Rpc
+// @Auth
+function create_time_off(const startDate, endDate, leaveType, reason: AnsiString): Int64;
+var
+  user: TLynVal;
+  sd, ed, lt, rsn: AnsiString;
+  dt1, dt2: TDateTime;
+begin
+  user := current_persona;
+  if user.IsNull then LynThrow(401, 'Sign in to submit time-off.');
+  sd := Trim(startDate);
+  ed := Trim(endDate);
+  lt := LowerCase(Trim(leaveType));
+  rsn := Trim(reason);
+  if (not roster_parse_iso_date(sd, dt1)) or (not roster_parse_iso_date(ed, dt2)) then
+    LynThrow(422, 'Valid start and end dates (YYYY-MM-DD) are required.');
+  if ed < sd then LynThrow(422, 'End date must be on or after start date.');
+  if (lt <> 'pto') and (lt <> 'sick') and (lt <> 'unpaid') then lt := 'pto';
+  if (Length(rsn) < 3) or (Length(rsn) > 240) then
+    LynThrow(422, 'Reason must be between 3 and 240 characters.');
+
+  Result := DbTable('time_off').Insert(LynObj([
+    LynStr('employee_id'), user['id'],
+    LynStr('start_date'), LynStr(sd),
+    LynStr('end_date'), LynStr(ed),
+    LynStr('type'), LynStr(lt),
+    LynStr('reason'), LynStr(rsn),
+    LynStr('status'), LynStr('pending'),
+    LynStr('reviewed_by'), LynNull,
+    LynStr('created_at'), LynInt(DateTimeToUnix(Now, False))
+  ]));
+  roster_audit(user.GetStr('name'), 'request_time_off', 'Requested ' + UpperCase(lt) + ' (' + sd + ' to ' + ed + ')');
+end;
+
+// @Rpc
+// @Auth
+function review_swap(id: Int64; const decision: AnsiString): Boolean;
+var
+  actor, req, shift, check, tgtVal: TLynVal;
+  targetId: Int64;
+  effStatus, newNotes: AnsiString;
+begin
+  actor := require_manager;
+  if (decision <> 'approved') and (decision <> 'rejected') then
+    LynThrow(422, 'Invalid decision.');
+  req := DbTable('swap_requests').Where('id', LynInt(id)).First;
+  if req.IsNull or (req.GetStr('status') <> 'pending') then
+    LynThrow(409, 'Swap request is no longer pending.');
+
+  shift := DbTable('shifts').Where('id', req['shift_id']).First;
+  if (decision = 'approved') and (not shift.IsNull) then
+  begin
+    targetId := req.GetInt('target_employee_id', 0);
+    if targetId > 0 then
+    begin
+      check := roster_check_conflicts(targetId, shift.GetStr('work_date'), shift.GetStr('start_time'), shift.GetStr('end_time'), Integer(shift.GetInt('break_mins', 0)), shift.GetInt('id'));
+      if check['hard'].Len > 0 then
+        LynThrow(422, 'Cannot approve swap: ' + join(check['hard'], ' '));
+      tgtVal := LynInt(targetId);
+      effStatus := 'published';
+    end
+    else
+    begin
+      tgtVal := LynNull;
+      effStatus := 'open';
+    end;
+    newNotes := Trim(shift.GetStr('notes', '') + ' [Swapped]');
+    LynDbInstance.BeginTx;
+    try
+      DbTable('shifts').Where('id', shift['id']).Update(LynObj([
+        LynStr('employee_id'), tgtVal,
+        LynStr('status'), LynStr(effStatus),
+        LynStr('notes'), LynStr(newNotes)
+      ]));
+      DbTable('swap_requests').Where('id', LynInt(id)).Update(LynObj([
+        LynStr('status'), LynStr('approved'),
+        LynStr('reviewed_by'), actor['name']
+      ]));
+      LynDbInstance.CommitTx;
+    except
+      LynDbInstance.RollbackTx;
+      raise;
+    end;
+  end
+  else
+  begin
+    DbTable('swap_requests').Where('id', LynInt(id)).Update(LynObj([
+      LynStr('status'), LynStr('rejected'),
+      LynStr('reviewed_by'), actor['name']
+    ]));
+  end;
+  roster_audit(actor.GetStr('name'), 'review_swap', roster_ucfirst(decision) + ' swap request #' + IntToStr(id));
+  Result := True;
+end;
+
+// @Rpc
+// @Auth
+function review_time_off(id: Int64; const decision: AnsiString): Boolean;
+var
+  actor, off: TLynVal;
+begin
+  actor := require_manager;
+  if (decision <> 'approved') and (decision <> 'rejected') then
+    LynThrow(422, 'Invalid decision.');
+  off := DbTable('time_off').Where('id', LynInt(id)).First;
+  if off.IsNull or (off.GetStr('status') <> 'pending') then
+    LynThrow(409, 'Time-off request is no longer pending.');
+  DbTable('time_off').Where('id', LynInt(id)).Update(LynObj([
+    LynStr('status'), LynStr(decision),
+    LynStr('reviewed_by'), actor['name']
+  ]));
+  roster_audit(actor.GetStr('name'), 'review_time_off', roster_ucfirst(decision) + ' time-off #' + IntToStr(id) + ' (' + off.GetStr('start_date') + ' to ' + off.GetStr('end_date') + ')');
+  Result := True;
+end;
+
+// @Rpc
+// @Auth
+// @Admin(group='People', type='table', title='Staff Directory', order=3)
+function list_staff_directory: TLynVal;
+var
+  monday, sunday, eidKey, skTrim: AnsiString;
+  departments, deptOut, deptById, shifts, hoursByEmp, rows, employees, e, d, s, skList: TLynVal;
+  skParts: TStringArray;
+  hrs: Double;
+  cap, utilPct, utilBarPct: Int64;
+  i, j: SizeInt;
+begin
+  monday := roster_monday_of('');
+  sunday := roster_add_days(monday, 6);
+
+  departments := DbTable('departments').OrderBy('id', 'ASC').Get;
+  deptById := LynObj;
+  deptOut := LynArr;
+  for i := 0 to departments.Len - 1 do
+  begin
+    d := departments.At[i].Clone;
+    d['budget_fmt'] := LynStr(LynFormatFloat('#,##0', d.GetFloat('weekly_budget', 0.0)));
+    deptById[IntToStr(d.GetInt('id'))] := d;
+    deptOut.Push(d);
+  end;
+
+  shifts := DbTable('shifts')
+    .Where('work_date', '>=', LynStr(monday))
+    .Where('work_date', '<=', LynStr(sunday))
+    .WhereNotNull('employee_id')
+    .Get;
+
+  hoursByEmp := LynObj;
+  for i := 0 to shifts.Len - 1 do
+  begin
+    s := shifts.At[i];
+    eidKey := IntToStr(s.GetInt('employee_id'));
+    hrs := hoursByEmp.GetFloat(eidKey, 0.0) + roster_paid_hours(s.GetStr('start_time'), s.GetStr('end_time'), Integer(s.GetInt('break_mins', 0)));
+    hoursByEmp[eidKey] := LynFloat(hrs);
+  end;
+
+  rows := DbTable('employees')
+    .OrderBy('active', 'DESC')
+    .OrderBy('department_id', 'ASC')
+    .OrderBy('name', 'ASC')
+    .Get;
+
+  employees := LynArr;
+  for i := 0 to rows.Len - 1 do
+  begin
+    e := strip_emp_secret(rows.At[i]);
+    if deptById.Has(IntToStr(e.GetInt('department_id'))) then
+      d := deptById[IntToStr(e.GetInt('department_id'))]
+    else
+      d := LynObj([LynStr('code'), LynStr('GEN'), LynStr('name'), LynStr('General'), LynStr('color'), LynStr('#64748b')]);
+
+    eidKey := IntToStr(e.GetInt('id'));
+    hrs := roster_round1(hoursByEmp.GetFloat(eidKey, 0.0));
+    cap := e.GetInt('max_hours_week', 40);
+    if cap < 1 then cap := 1;
+    utilPct := Round((hrs / cap) * 100.0);
+    if utilPct > 100 then utilBarPct := 100 else utilBarPct := utilPct;
+
+    skList := LynArr;
+    skParts := SplitString(e.GetStr('skills', ''), ',');
+    for j := 0 to High(skParts) do
+    begin
+      skTrim := Trim(skParts[j]);
+      if skTrim <> '' then skList.Push(LynStr(skTrim));
+    end;
+
+    e['active_bool'] := LynBool(e.GetInt('active', 0) = 1);
+    e['dept_code'] := d['code'];
+    e['dept_name'] := d['name'];
+    e['dept_color'] := d['color'];
+    e['week_hours'] := LynFloat(hrs);
+    e['util_pct'] := LynInt(utilPct);
+    e['util_bar_pct'] := LynInt(utilBarPct);
+    e['rate_fmt'] := LynStr(LynFormatFloat('0.00', e.GetFloat('hourly_rate', 0.0)));
+    if not pay_is_shown then
+    begin
+      e['hourly_rate'] := LynNull;
+      e['rate_fmt'] := LynStr('–');
+      e['email'] := LynStr('');
+    end;
+    e['skill_list'] := skList;
+    e['search_blob'] := LynStr(LowerCase(e.GetStr('name') + ' ' + e.GetStr('title') + ' ' + e.GetStr('skills')));
+    employees.Push(e);
+  end;
+
+  Result := LynObj([
+    LynStr('weekLabel'), LynStr(roster_week_range_label(monday)),
+    LynStr('departments'), deptOut,
+    LynStr('employees'), employees
+  ]);
+end;
+
+// @Rpc
+// @Auth
+function save_employee(id: Int64; const name, email: AnsiString; departmentId: Int64; const role, title: AnsiString; hourlyRate: Double; maxHoursWeek: Integer; const skills: AnsiString): Int64;
+var
+  actor, existing, data: TLynVal;
+  cleanName, cleanEmail, cleanRole, cleanTitle: AnsiString;
+begin
+  actor := require_manager;
+  cleanName := Trim(name);
+  cleanEmail := LowerCase(Trim(email));
+  cleanRole := LowerCase(Trim(role));
+  cleanTitle := Trim(title);
+
+  if (Length(cleanName) < 2) or (Length(cleanName) > 80) then LynThrow(422, 'Full name must be 2–80 characters.');
+  if (cleanEmail = '') or (Pos('@', cleanEmail) <= 1) then LynThrow(422, 'Valid work email is required.');
+  if departmentId < 1 then LynThrow(422, 'Department is required.');
+  if (cleanRole <> 'manager') and (cleanRole <> 'lead') and (cleanRole <> 'staff') then cleanRole := 'staff';
+  if (Length(cleanTitle) < 2) or (Length(cleanTitle) > 80) then LynThrow(422, 'Job title must be 2–80 characters.');
+  if (hourlyRate < 10.0) or (hourlyRate > 500.0) then LynThrow(422, 'Hourly rate must be between $10 and $500.');
+  if (maxHoursWeek < 8) or (maxHoursWeek > 72) then LynThrow(422, 'Max hours/week must be between 8 and 72.');
+
+  existing := DbTable('employees').Where('email', LynStr(cleanEmail)).First;
+  if (not existing.IsNull) and (existing.GetInt('id') <> id) then
+    LynThrow(422, 'Email ' + cleanEmail + ' is already assigned to another employee.');
+
+  data := LynObj([
+    LynStr('name'), LynStr(cleanName),
+    LynStr('email'), LynStr(cleanEmail),
+    LynStr('department_id'), LynInt(departmentId),
+    LynStr('role'), LynStr(cleanRole),
+    LynStr('title'), LynStr(cleanTitle),
+    LynStr('hourly_rate'), LynFloat(hourlyRate),
+    LynStr('max_hours_week'), LynInt(maxHoursWeek),
+    LynStr('skills'), LynStr(Trim(skills))
+  ]);
+
+  if id > 0 then
+  begin
+    DbTable('employees').Where('id', LynInt(id)).Update(data);
+    roster_audit(actor.GetStr('name'), 'update_employee', 'Updated profile for ' + cleanName);
+    Exit(id);
+  end;
+
+  data['password_hash'] := LynStr(LynHashPassword(LynDemoPassword('demo1234')));
+  data['active'] := LynInt(1);
+  Result := DbTable('employees').Insert(data);
+  roster_audit(actor.GetStr('name'), 'create_employee', 'Added ' + cleanName + ' (' + cleanTitle + ')');
+end;
+
+// @Rpc
+// @Auth
+function toggle_employee_active(id: Int64): Boolean;
+var
+  actor, emp: TLynVal;
+  nextVal: Integer;
+begin
+  actor := require_manager;
+  emp := DbTable('employees').Where('id', LynInt(id)).First;
+  if emp.IsNull then LynThrow(404, 'Employee not found.');
+  if emp.GetInt('active', 0) = 1 then nextVal := 0 else nextVal := 1;
+  DbTable('employees').Where('id', LynInt(id)).Update(LynObj([LynStr('active'), LynInt(nextVal)]));
+  if nextVal = 1 then
+    roster_audit(actor.GetStr('name'), 'toggle_employee', 'Reactivated ' + emp.GetStr('name'))
+  else
+    roster_audit(actor.GetStr('name'), 'toggle_employee', 'Deactivated ' + emp.GetStr('name'));
+  Result := nextVal = 1;
+end;
+
+// @Rpc
+// @Auth
+function my_recent_jobs(limitNum: Integer): TLynVal;
+var
+  user, allJobs, j, snap: TLynVal;
+  ownerStr: AnsiString;
+  i: SizeInt;
+begin
+  Result := LynArr;
+  user := current_persona;
+  if user.IsNull then Exit;
+  ownerStr := IntToStr(user.GetInt('id'));
+  if limitNum < 1 then limitNum := 10;
+  allJobs := LynQueueList(limitNum * 4);
+  for i := 0 to allJobs.Len - 1 do
+  begin
+    j := allJobs.At[i];
+    if j.GetStr('owner_id', '') <> ownerStr then Continue;
+    snap := LynQueueProgress(j.GetInt('id'));
+    if not snap.IsNull then
+    begin
+      snap['jobId'] := snap['id'];
+      snap['status_upper'] := LynStr(UpperCase(snap.GetStr('status', 'pending')));
+      Result.Push(snap);
+    end;
+    if Result.Len >= limitNum then Break;
+  end;
+end;
+
+function owns_job(jobId: Int64): Boolean;
+var
+  user: TLynVal;
+begin
+  user := current_persona;
+  if user.IsNull then Exit(False);
+  Result := LynQueueOwnsJob(jobId, IntToStr(user.GetInt('id')));
+end;
+
+// @Rpc
+// @Auth
+function get_job_snapshot(jobId: Int64): TLynVal;
+var
+  snap: TLynVal;
+begin
+  if not owns_job(jobId) then Exit(LynNull);
+  snap := LynQueueProgress(jobId);
+  if not snap.IsNull then
+  begin
+    snap['jobId'] := snap['id'];
+    snap['status_upper'] := LynStr(UpperCase(snap.GetStr('status', 'pending')));
+  end;
+  Result := snap;
+end;
+
+// @Rpc
+// @Auth
+// @Admin(group='Finance', type='stats', title='Payroll & Budget Analytics', order=4)
+// @Field('week', required=false, input='date', help='The Monday of the week, otherwise this week')
+function get_analytics(const week: AnsiString): TLynVal;
+var
+  roster, deptMap, deptArr, overtimeList, auditRaw, auditArr, d, e, ds, a: TLynVal;
+  didKey, tStr: AnsiString;
+  pct, barPct: Int64;
+  i: SizeInt;
+  dt: TDateTime;
+begin
+  if not pay_is_shown then LynThrow(403, 'Manager or Lead role required for this action.');
+  roster := list_week_roster(week);
+  deptMap := LynObj;
+  for i := 0 to roster['departments'].Len - 1 do
+  begin
+    d := roster['departments'].At[i];
+    deptMap[IntToStr(d.GetInt('id'))] := LynObj([
+      LynStr('id'), d['id'],
+      LynStr('code'), d['code'],
+      LynStr('name'), d['name'],
+      LynStr('color'), d['color'],
+      LynStr('budget'), d['weekly_budget'],
+      LynStr('cost'), LynFloat(0.0),
+      LynStr('hours'), LynFloat(0.0),
+      LynStr('overtime'), LynFloat(0.0),
+      LynStr('staffCount'), LynInt(0)
+    ]);
+  end;
+
+  overtimeList := LynArr;
+  for i := 0 to roster['employees'].Len - 1 do
+  begin
+    e := roster['employees'].At[i];
+    didKey := IntToStr(e.GetInt('department_id'));
+    if deptMap.Has(didKey) then
+    begin
+      ds := deptMap[didKey];
+      ds['cost'] := LynFloat(ds.GetFloat('cost') + e.GetFloat('week_cost'));
+      ds['hours'] := LynFloat(ds.GetFloat('hours') + e.GetFloat('week_hours'));
+      ds['overtime'] := LynFloat(ds.GetFloat('overtime') + e.GetFloat('overtime_hours'));
+      ds['staffCount'] := LynInt(ds.GetInt('staffCount') + 1);
+      deptMap[didKey] := ds;
+    end;
+    if e.GetFloat('overtime_hours', 0.0) > 0.0 then
+    begin
+      overtimeList.Push(LynObj([
+        LynStr('name'), e['name'],
+        LynStr('dept_code'), e['dept_code'],
+        LynStr('hours'), e['week_hours'],
+        LynStr('cap'), e['max_hours_week'],
+        LynStr('overtime'), e['overtime_hours'],
+        LynStr('cost'), e['week_cost'],
+        LynStr('cost_fmt'), LynStr(LynFormatFloat('#,##0.00', e.GetFloat('week_cost')))
+      ]));
+    end;
+  end;
+
+  deptArr := LynArr;
+  for i := 0 to roster['departments'].Len - 1 do
+  begin
+    didKey := IntToStr(roster['departments'].At[i].GetInt('id'));
+    ds := deptMap[didKey];
+    ds['cost'] := LynFloat(roster_round2(ds.GetFloat('cost')));
+    ds['hours'] := LynFloat(roster_round1(ds.GetFloat('hours')));
+    ds['overtime'] := LynFloat(roster_round1(ds.GetFloat('overtime')));
+    if ds.GetFloat('budget') > 0 then pct := Round((ds.GetFloat('cost') / ds.GetFloat('budget')) * 100.0) else pct := 0;
+    if pct > 100 then barPct := 100 else barPct := pct;
+    ds['pct'] := LynInt(pct);
+    ds['bar_pct'] := LynInt(barPct);
+    ds['cost_fmt'] := LynStr(LynFormatFloat('#,##0', ds.GetFloat('cost')));
+    ds['budget_fmt'] := LynStr(LynFormatFloat('#,##0', ds.GetFloat('budget')));
+    deptArr.Push(ds);
+  end;
+
+  auditRaw := DbTable('audit_logs').OrderBy('created_at', 'DESC').OrderBy('id', 'DESC').Limit(15).Get;
+  auditArr := LynArr;
+  for i := 0 to auditRaw.Len - 1 do
+  begin
+    a := auditRaw.At[i];
+    dt := UnixToDateTime(a.GetInt('created_at', 0), False);
+    tStr := roster_short_month(MonthOf(dt)) + ' ' + IntToStr(DayOf(dt)) + ', ' + FormatDateTime('hh:nn', dt);
+    auditArr.Push(LynObj([
+      LynStr('id'), a['id'],
+      LynStr('actor'), a['actor_name'],
+      LynStr('action'), a['action'],
+      LynStr('summary'), a['summary'],
+      LynStr('time'), LynStr(tStr)
+    ]));
+  end;
+
+  Result := LynObj([
+    LynStr('week'), roster['week'],
+    LynStr('prevWeek'), roster['prevWeek'],
+    LynStr('nextWeek'), roster['nextWeek'],
+    LynStr('weekLabel'), roster['weekLabel'],
+    LynStr('summary'), roster['summary'],
+    LynStr('departments'), deptArr,
+    LynStr('overtimeList'), overtimeList,
+    LynStr('audit'), auditArr,
+    LynStr('jobs'), my_recent_jobs(8)
+  ]);
+end;
+
+// @Rpc
+// @Auth
+function dispatch_auto_schedule(const week: AnsiString): TLynVal;
+var
+  actor, snap: TLynVal;
+  monday: AnsiString;
+  jobId: Int64;
+begin
+  actor := require_manager;
+  monday := roster_monday_of(week);
+  jobId := LynQueueDispatch('auto_schedule_week', LynObj([
+    LynStr('week'), LynStr(monday),
+    LynStr('actor'), actor['name']
+  ]), IntToStr(actor.GetInt('id')));
+  LynQueueWork(3);
+  snap := get_job_snapshot(jobId);
+  Result := LynObj([LynStr('jobId'), LynInt(jobId), LynStr('week'), LynStr(monday), LynStr('job'), snap]);
+end;
+
+// @Rpc
+// @Auth
+function dispatch_payroll_export(const week: AnsiString): TLynVal;
+var
+  actor, snap: TLynVal;
+  monday: AnsiString;
+  jobId: Int64;
+begin
+  actor := require_manager;
+  monday := roster_monday_of(week);
+  jobId := LynQueueDispatch('export_payroll_csv', LynObj([
+    LynStr('week'), LynStr(monday),
+    LynStr('actor'), actor['name']
+  ]), IntToStr(actor.GetInt('id')));
+  LynQueueWork(3);
+  snap := get_job_snapshot(jobId);
+  Result := LynObj([LynStr('jobId'), LynInt(jobId), LynStr('week'), LynStr(monday), LynStr('job'), snap]);
+end;
+
+// @Rpc
+// @Auth
+function process_queued_jobs(maxJobs: Integer): TLynVal;
+var
+  processed: Integer;
+begin
+  if maxJobs < 1 then maxJobs := 5;
+  processed := LynQueueWork(maxJobs);
+  Result := LynObj([
+    LynStr('processed'), LynInt(processed),
+    LynStr('recent'), my_recent_jobs(10)
+  ]);
+end;

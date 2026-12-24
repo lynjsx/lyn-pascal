@@ -1,0 +1,17 @@
+uses forum_auth, forum_comp_auth;
+
+// @Page('/login')
+function Login(props: TLynVal): TLynNode;
+var
+  nextUrl: AnsiString;
+begin
+  nextUrl := SafeNext(props.GetStr('next', '/'));
+  if not CurrentUser.IsNull then
+    LynPageRedirect(nextUrl);
+  LynPageTitle('Sign in · Agora');
+  Result := (
+    <div class="auth-page">
+      <LoginForm next={nextUrl} />
+    </div>
+  );
+end;

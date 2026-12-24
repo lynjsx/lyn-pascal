@@ -1,0 +1,14 @@
+{
+    "name": "Forum",
+    "sources": ["ui"],
+    "pages": "ui/pages",
+    "components": "ui/components",
+    "extension": "lynpa",
+    "public": "public",
+    "cache": ".lyn-cache",
+    "navigation": "mpa",
+    "bootstrap": "app/boot.pas",
+    "database": "database/app.sqlite",
+    "migrations": "database/migrations",
+    "port": 8080
+}

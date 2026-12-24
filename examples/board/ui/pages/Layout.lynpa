@@ -1,0 +1,9 @@
+// @Layout
+function Layout(props: TLynVal): TLynNode;
+begin
+  LynPageTitle('Sprint board');
+  LynPageHead('<link rel="stylesheet" href="/board.css">');
+  Result := (
+    <main>{props['children']}</main>
+  );
+end;

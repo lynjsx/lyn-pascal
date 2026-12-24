@@ -1,0 +1,87 @@
+uses kanban_actions, kanban_job_bar;
+
+// @Page('/jobs/:jobId')
+function JobDetail(props: TLynVal): TLynNode;
+var
+  user, jobIdVal, initJob: TLynVal;
+  job, working, workErr: TLynVal;
+begin
+  user := CurrentUser;
+  if user.IsNull then
+    LynPageRedirect('/login');
+
+  jobIdVal := LynInt(props.GetInt('jobId', 0));
+  initJob := getJobStatus(jobIdVal.AsInt(0));
+  if not initJob.GetBool('ok', False) then
+    LynPageNotFound('Job not found');
+
+  LynPageTitle('Job #' + jobIdVal.AsStr('0') + ' — SprintFlow');
+
+  job := state(initJob);
+  working := state(LynBool(False));
+  workErr := state(LynStr(''));
+
+  Result := (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Background Job Monitor</h1>
+          <p class="muted">Real-time durable SQLite queue progress for Job #{jobIdVal}</p>
+        </div>
+        <div class="head-actions">
+          <a href="/jobs" class="btn btn-ghost">← All Jobs</a>
+          <a href="/" class="btn btn-ghost">Kanban Board</a>
+          <a href="/insights" class="btn btn-primary">Insights</a>
+        </div>
+      </header>
+
+      <div class={classes(['job-box', 'job-' + str(coalesce(job['status'], 'pending'))])}>
+        <div class="row-between">
+          <strong>Durable Queue Job · #{jobIdVal} ({job['name']})</strong>
+          <span class={classes(['pill', 'pill-' + str(coalesce(job['status'], 'pending'))])}>
+            {coalesce(job['status_upper'], 'PENDING')} · {coalesce(job['progress'], 0)}%
+          </span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" style={'width:' + str(coalesce(job['progress'], 0)) + '%'}></div>
+        </div>
+        <div class="small muted">{coalesce(job['message'], 'Waiting for worker...')}</div>
+        {if truthy(coalesce(job['summary'], '')) then
+          <div class="small ok-text">{job['summary']}</div>
+        else null}
+        {if truthy(coalesce(job['error'], '')) then
+          <div class="alert alert-danger">{job['error']}</div>
+        else null}
+        {if truthy(coalesce(job['download_url'], '')) and (job['status'] = 'completed') then
+          <a class="btn btn-primary btn-sm" href={job['download_url']} data-reload="true">⤓ Download Export CSV</a>
+        else null}
+      </div>
+
+      <div class="panel">
+        <div class="row-between">
+          <span class="small muted">Worker status: {if working then 'Processing...' else job['status']}</span>
+          <button
+            type="button"
+            class="btn btn-sm btn-ghost"
+            disabled={working}
+            onClick={procedure begin
+              working := true;
+              workErr := '';
+              processKanbanJobs(3);
+              let fresh := getJobStatus(jobIdVal);
+              if fresh['ok'] then begin
+                job := fresh;
+              end else begin
+                workErr := coalesce(fresh['error'], 'Could not refresh job.');
+              end;
+              working := false;
+            end}
+          >
+            ↻ Tick Dev Worker
+          </button>
+        </div>
+        {if truthy(workErr) then <div class="alert alert-danger">{workErr}</div> else null}
+      </div>
+    </div>
+  );
+end;

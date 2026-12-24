@@ -1,0 +1,228 @@
+uses kanban_actions;
+
+// @Page('/insights')
+function Insights(props: TLynVal): TLynNode;
+var
+  user, initData, projCode, canRunCron: TLynVal;
+  data, toast: TLynVal;
+  expLoading, expJobId, expErr, snapBusy: TLynVal;
+begin
+  user := CurrentUser;
+  if user.IsNull then
+    LynPageRedirect('/login');
+
+  canRunCron := LynBool(isAllowed('insights.run_cron'));
+  initData := loadInsights(props.GetStr('project', 'SFL'));
+  projCode := coalesce(initData['project']['code'], LynStr('SFL'));
+
+  LynPageTitle('Insights & Cron · ' + projCode.AsStr('SFL') + ' — SprintFlow');
+
+  data := state(initData);
+  toast := context('toast', '');
+  expLoading := state(LynBool(False));
+  expJobId := state(LynInt(0));
+  expErr := state(LynStr(''));
+  snapBusy := state(LynBool(False));
+
+  Result := (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <div class="row-gap">
+            <span class="proj-key-badge" style={'background:' + str(coalesce(data['project']['color'], '#6366f1'))}>
+              {coalesce(data['project']['code'], 'SFL')}
+            </span>
+            <h1>Insights, Queue Exports & Cron</h1>
+          </div>
+          <p class="muted">Live task distribution, sprint burndown snapshots, durable CSV exports & audit stream</p>
+        </div>
+
+        <div class="head-actions">
+          {map(data['projects'], proj =>
+            <a
+              key={proj['id']}
+              href={'/insights?project=' + str(proj['code'])}
+              class={classes(['chip', if proj['code'] = projCode then 'active' else ''])}
+            >
+              {proj['code']}
+            </a>
+          )}
+          <button
+            type="button"
+            class="btn btn-ghost"
+            disabled={snapBusy}
+            onClick={procedure begin
+              snapBusy := true;
+              let res := captureSprintSnapshot(data['project']['id']);
+              if res['ok'] then begin
+                data := res['insights'];
+                toast := 'Captured fresh sprint burndown snapshot.';
+              end else begin
+                toast := coalesce(res['error'], 'Snapshot failed.');
+              end;
+              snapBusy := false;
+            end}
+          >
+            {if snapBusy then 'Capturing...' else '📸 Capture Snapshot'}
+          </button>
+          <div permission="insights.export_csv">
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={expLoading}
+              onClick={procedure begin
+                expLoading := true;
+                expErr := '';
+                let res := dispatchProjectExport(data['project']['id']);
+                if res['ok'] then begin
+                  expJobId := res['jobId'];
+                  data := res['insights'];
+                  toast := 'CSV export job #' + str(res['jobId']) + ' completed!';
+                end else begin
+                  expErr := coalesce(res['error'], 'Export failed.');
+                end;
+                expLoading := false;
+              end}
+            >
+              {if expLoading then 'Exporting CSV...' else '⤓ Export Project CSV (Queue)'}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {if expJobId > 0 then
+        <div class="alert alert-ok row-between">
+          <span>CSV export job <strong>#{expJobId}</strong> completed!</span>
+          <div class="row-gap">
+            <a href={'/api/exports/' + str(expJobId) + '/download'} class="btn btn-sm btn-primary" data-reload="true">Download CSV</a>
+            <a href={'/jobs/' + str(expJobId)} class="btn btn-sm btn-ghost">Job Monitor →</a>
+          </div>
+        </div>
+      else null}
+      {if truthy(expErr) then <div class="alert alert-danger">{expErr}</div> else null}
+
+      <div class="two-col">
+        <section class="panel">
+          <h2>Priority Breakdown ({data['totalTasks']} tasks)</h2>
+          <div class="bar-list">
+            {map(data['priorities'], item =>
+              <div key={item['key']} class="bar-row">
+                <div class="row-between small">
+                  <strong>{item['label']}</strong>
+                  <span>{item['count']} ({item['pct']}%)</span>
+                </div>
+                <div class="progress-track">
+                  <div
+                    class={classes(['progress-fill', 'prio-bg-' + str(item['key'])])}
+                    style={'width:' + str(item['pct']) + '%'}
+                  ></div>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="row-between">
+            <h2>Scheduled Cron Tasks</h2>
+            {LynIf(truthy(canRunCron), (
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                onClick={procedure begin
+                  let res := triggerScheduledTasks();
+                  if res['ok'] then begin
+                    data := loadInsights(projCode);
+                    toast := 'Ran scheduled tasks: ' + str(res['ran']);
+                  end else begin
+                    toast := coalesce(res['error'], 'Cron run failed.');
+                  end;
+                end}
+              >
+                ▶ Run Now
+              </button>
+            ), LynNodeEmpty)}
+          </div>
+          <p class="small muted">Registered via <code>LynScheduleAdd</code> (Vixie 5-field cron scheduler)</p>
+          <div class="cron-list">
+            {map(data['scheduledTasks'], c =>
+              <div key={c['name']} class="cron-row">
+                <div class="row-between">
+                  <strong>{c['name']}</strong>
+                  <code class="cron-expr">{c['expression']}</code>
+                </div>
+                <div class="small muted">{c['description']}</div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="row-between">
+          <div>
+            <h2>Sprint Burndown & Velocity Snapshots</h2>
+            <p class="small muted">Historical story-point completion snapshots persisted in <code>sprint_snapshots</code></p>
+          </div>
+          <a href={'/api/export.csv?project=' + str(projCode)} class="btn btn-sm btn-ghost" data-reload="true">
+            ⤓ Direct CSV Download
+          </a>
+        </div>
+        {if count(data['snapshots']) = 0 then
+          <p class="small muted">No snapshots captured yet. Click "Capture Snapshot" above.</p>
+        else
+          <div class="bar-list">
+            {map(data['snapshots'], snap =>
+              <div key={snap['id']} class="bar-row">
+                <div class="row-between small">
+                  <strong>{snap['snapshot_date']}</strong>
+                  <span>{snap['completed_pts']} done · {snap['remaining_pts']} remaining / {snap['total_pts']} pts ({snap['pct']}%)</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" style={'width:' + str(snap['pct']) + '%'}></div>
+                </div>
+              </div>
+            )}
+          </div>
+        }
+      </section>
+
+      <div class="two-col">
+        <section class="panel">
+          <h2>Live Activity Stream</h2>
+          <div class="activity-list">
+            {map(data['activities'], a =>
+              <div key={a['id']} class="activity-row">
+                <div>
+                  <strong>{a['actor']}</strong> · {a['summary']}
+                </div>
+                <span class="small muted">{a['at']}</span>
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="row-between">
+            <h2>Recent Background Jobs</h2>
+            <a href="/jobs" class="btn btn-sm btn-ghost">All Jobs →</a>
+          </div>
+          {if count(data['recentJobs']) = 0 then
+            <p class="small muted">No background jobs dispatched yet. Click "Export Project CSV" above or "Auto-Balance" on Sprints.</p>
+          else
+            <div class="activity-list">
+              {map(data['recentJobs'], j =>
+                <div key={j['id']} class="activity-row">
+                  <div>
+                    <strong>#{j['id']}</strong> · {j['name']} · {j['message']} ({j['progress']}%)
+                  </div>
+                  <a href={'/jobs/' + str(j['id'])} class="btn btn-sm btn-ghost">Inspect</a>
+                </div>
+              )}
+            </div>
+          }
+        </section>
+      </div>
+    </div>
+  );
+end;

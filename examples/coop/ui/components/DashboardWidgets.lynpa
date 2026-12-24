@@ -1,0 +1,101 @@
+// @Unit('coop_dashboard_widgets')
+uses coop_store, coop_auth;
+
+// @Rpc
+// @Auth
+function respondDashCoMaker(RequestId: Int64; const Decision: AnsiString): TLynVal;
+var
+  M: TLynVal;
+begin
+  M := CoopRequireActiveMember;
+  if M.IsNull then
+    Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Sign in required.')]));
+  Result := CoopRespondCoMaker(M.GetInt('id'), RequestId, Decision, 'Responded from dashboard');
+end;
+
+// @Component
+function DashboardCoMakerAlerts(props: TLynVal): TLynNode;
+var
+  list, msg: TLynVal;
+begin
+  list := state(props['initial']);
+  msg := state('');
+
+  Result := (
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Co-Maker Guarantee Requests</h2>
+          <div class="card-sub">Members asking you to co-guarantee their loan application</div>
+        </div>
+        <a class="btn btn-sm" href="/loans">Open Loans Portal</a>
+      </div>
+      {LynIf(msg <> '', (<div class="alert alert-info" style="margin-bottom:12px;">{msg}</div>), (null))}
+      {LynIf(count(list) = 0, (
+        <div class="empty-state">No pending co-maker invitations right now.</div>
+      ), (
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Loan #</th>
+                <th>Borrower</th>
+                <th class="num">Guaranteed Share</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {map(list, r =>
+                <tr key={r['id']}>
+                  <td class="mono">{r['loanNumber']}</td>
+                  <td>{r['borrowerName']}</td>
+                  <td class="num">₱{formatMoney(r['guaranteedAmount'])}</td>
+                  <td>
+                    <div class="row-actions">
+                      <button type="button" class="btn btn-primary btn-sm" onClick={procedure begin
+                        let res := respondDashCoMaker(r['id'], 'accept');
+                        if truthy(res['ok']) then begin
+                          list := filter(list, x => not (x['id'] = r['id']));
+                          msg := 'Co-maker guarantee accepted.';
+                        end else begin
+                          msg := coalesce(res['error'], 'Unable to respond.');
+                        end;
+                      end}>Accept</button>
+                      <button type="button" class="btn btn-danger btn-sm" onClick={procedure begin
+                        let res := respondDashCoMaker(r['id'], 'decline');
+                        if truthy(res['ok']) then begin
+                          list := filter(list, x => not (x['id'] = r['id']));
+                          msg := 'Co-maker request declined.';
+                        end else begin
+                          msg := coalesce(res['error'], 'Unable to respond.');
+                        end;
+                      end}>Decline</button>
+                    </div>
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      ))}
+    </div>
+  );
+end;
+
+// @Component
+function RoleSwitcher(props: TLynVal): TLynNode;
+var
+  busy: TLynVal;
+begin
+  busy := state(False);
+  Result := (
+    <div class="row-actions">
+      <button class="btn btn-sm" type="button" disabled={busy} onClick={procedure begin busy := true; let r := coopSwitchDemo('elena@coop.local'); navigate(coalesce(r['next'], '/')); end}>Elena (Board Chair)</button>
+      <button class="btn btn-sm" type="button" disabled={busy} onClick={procedure begin busy := true; let r := coopSwitchDemo('marco@coop.local'); navigate(coalesce(r['next'], '/')); end}>Marco (Loan Officer)</button>
+      <button class="btn btn-sm" type="button" disabled={busy} onClick={procedure begin busy := true; let r := coopSwitchDemo('carla@coop.local'); navigate(coalesce(r['next'], '/')); end}>Carla (Member)</button>
+      <button class="btn btn-sm" type="button" disabled={busy} onClick={procedure begin busy := true; let r := coopSwitchDemo('sofia@coop.local'); navigate(coalesce(r['next'], '/')); end}>Sofia (Store & Petty Cash)</button>
+      <button class="btn btn-sm" type="button" disabled={busy} onClick={procedure begin busy := true; let r := coopSwitchDemo('david@coop.local'); navigate(coalesce(r['next'], '/')); end}>David (Treasurer)</button>
+      <button class="btn btn-sm" type="button" disabled={busy} onClick={procedure begin busy := true; let r := coopSwitchDemo('ramon@coop.local'); navigate(coalesce(r['next'], '/')); end}>Ramon (Director)</button>
+    </div>
+  );
+end;

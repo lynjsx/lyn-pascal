@@ -1,0 +1,71 @@
+uses site_catalog;
+
+// @Page('/products')
+function ProductsIndex(props: TLynVal): TLynNode;
+var
+  sortMode, q, nameUrl, priceUrl: AnsiString;
+  cat, list, tmp: TLynVal;
+  I, J: SizeInt;
+  P: TLynPair;
+  SwapIt: Boolean;
+begin
+  sortMode := props.GetStr('sort', 'name');
+  q := props.GetStr('q', '');
+  if q = '' then LynPageTitle('Products')
+  else LynPageTitle('Products matching ' + q);
+
+  cat := catalog;
+  list := LynArr;
+  for I := 0 to cat.Len - 1 do
+  begin
+    P := LynPairAt(cat, I);
+    if (q = '') or (Pos(LowerCase(q), LowerCase(P.Val.GetStr('name'))) > 0) then
+      list.Push(P.Val);
+  end;
+
+  // Sort in-place
+  for I := 0 to list.Len - 2 do
+    for J := I + 1 to list.Len - 1 do
+    begin
+      if sortMode = 'price' then
+        SwapIt := list.At[J].GetInt('price') < list.At[I].GetInt('price')
+      else
+        SwapIt := list.At[J].GetStr('name') < list.At[I].GetStr('name');
+      if SwapIt then
+      begin
+        tmp := list.At[I];
+        list.At[I] := list.At[J];
+        list.At[J] := tmp;
+      end;
+    end;
+
+  if q <> '' then
+  begin
+    nameUrl := '/products?q=' + LynUrlEncode(q);
+    priceUrl := '/products?sort=price&q=' + LynUrlEncode(q);
+  end
+  else
+  begin
+    nameUrl := '/products';
+    priceUrl := '/products?sort=price';
+  end;
+
+  Result := (
+    <section>
+      <h1>Products</h1>
+      <div class="tabs">
+        <a href={nameUrl}>By name</a>
+        <a href={priceUrl}>By price</a>
+      </div>
+      <ul class="products">
+        {map(list, item =>
+          <li>
+            <a href={'/products/' + str(item['sku'])}>{item['name']}</a>
+            <span>{money(item.GetInt('price'))}</span>
+          </li>
+        )}
+      </ul>
+      {if count(list) = 0 then <p>No products match “{q}”.</p> else null}
+    </section>
+  );
+end;

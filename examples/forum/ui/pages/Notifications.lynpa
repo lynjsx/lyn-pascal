@@ -1,0 +1,17 @@
+uses forum_users_notify, forum_auth, forum_inbox;
+
+// @Page('/notifications')
+function Notifications(props: TLynVal): TLynNode;
+var
+  user, list: TLynVal;
+begin
+  user := PageUser;
+  list := NotificationList(user.GetInt('id'), 'all', 60);
+  LynPageTitle('Notifications · Agora');
+  Result := (
+    <div class="content-narrow">
+      <div class="page-head"><h1>Notifications</h1></div>
+      <NotificationCenter initial={list} />
+    </div>
+  );
+end;

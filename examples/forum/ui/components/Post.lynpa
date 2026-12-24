@@ -1,0 +1,557 @@
+// @Unit('forum_comp_post')
+uses forum_format, forum_ui, forum_actions_posts;
+
+// @Component
+function PostActions(props: TLynVal): TLynNode;
+var
+  postId, number, author, body, quote, signedIn, own, staff, canAccept, isSolution, isFirst, locked, reactionChoices, flagReasonItems: TLynVal;
+  canEdit, score, myVote, reactions, bookmarked, edits, panel, msg, tone, busy, editBody, editReason, history, flagReason, flagDetail, isHidden, isDeleted, draft, replyTo: TLynVal;
+  flagReasonsMap: TLynVal;
+  i: SizeInt;
+  p: TLynPair;
+begin
+  postId := props['postId'];
+  number := props['number'];
+  author := props['author'];
+  body := props['body'];
+  quote := props['quote'];
+  signedIn := props['signedIn'];
+  own := props['own'];
+  staff := props['staff'];
+  canAccept := props['canAccept'];
+  isSolution := props['isSolution'];
+  isFirst := props['isFirst'];
+  locked := props['locked'];
+  reactionChoices := props['reactionChoices'];
+  canEdit := LynBool((props.GetBool('own') and (not props.GetBool('locked'))) or props.GetBool('staff'));
+
+  flagReasonsMap := props['flagReasons'];
+  flagReasonItems := LynArr;
+  for i := 0 to flagReasonsMap.Len - 1 do
+  begin
+    p := LynPairAt(flagReasonsMap, i);
+    flagReasonItems.Push(LynObj([LynStr('key'), LynStr(p.Key), LynStr('label'), p.Val]));
+  end;
+
+  score := state(props['initialScore']);
+  myVote := state(props['initialVote']);
+  reactions := state(props['initialReactions']);
+  bookmarked := state(props['initialBookmarked']);
+  edits := state(props['editCount']);
+  panel := state('');
+  msg := state('');
+  tone := state('info');
+  busy := state(False);
+  editBody := state(body);
+  editReason := state('');
+  history := state(LynArr);
+  flagReason := state('spam');
+  flagDetail := state('');
+  isHidden := state(props['hidden']);
+  isDeleted := state(props['deleted']);
+  draft := context('draft', LynStr(''));
+  replyTo := context('replyTo', LynObj([LynStr('id'), LynInt(0), LynStr('number'), LynInt(0), LynStr('username'), LynStr('')]));
+
+  Result := (
+    <div class="post-actions">
+      <div class="post-bar">
+        <div class="vote" role="group" aria-label="Vote">
+          <button
+            type="button"
+            class={if myVote = 1 then 'vote-btn up on' else 'vote-btn up'}
+            aria-pressed={if myVote = 1 then 'true' else 'false'}
+            title="This is useful"
+            disabled={(not signedIn) or own or isDeleted}
+            onClick={procedure begin
+              let prevScore := score;
+              let prevVote := myVote;
+              let nxt := 1;
+              if myVote = 1 then begin nxt := 0; end;
+              score := score + nxt - myVote;
+              myVote := nxt;
+              try begin
+                let r := castVote(postId, nxt);
+                score := r['score'];
+                myVote := r['myVote'];
+              end catch(ex) begin
+                score := prevScore;
+                myVote := prevVote;
+                tone := 'danger';
+                msg := ex.message;
+              end;
+            end}
+          >▲</button>
+          <span class={if score > 0 then 'score pos' else if 0 > score then 'score neg' else 'score'} aria-live="polite">{score}</span>
+          <button
+            type="button"
+            class={if myVote = -1 then 'vote-btn down on' else 'vote-btn down'}
+            aria-pressed={if myVote = -1 then 'true' else 'false'}
+            title="This is not useful"
+            disabled={(not signedIn) or own or isDeleted}
+            onClick={procedure begin
+              let prevScore := score;
+              let prevVote := myVote;
+              let nxt := -1;
+              if myVote = -1 then begin nxt := 0; end;
+              score := score + nxt - myVote;
+              myVote := nxt;
+              try begin
+                let r := castVote(postId, nxt);
+                score := r['score'];
+                myVote := r['myVote'];
+              end catch(ex) begin
+                score := prevScore;
+                myVote := prevVote;
+                tone := 'danger';
+                msg := ex.message;
+              end;
+            end}
+          >▼</button>
+        </div>
+
+        <div class="reactions">
+          {map(reactions, r =>
+            <button
+              type="button"
+              class={if r['mine'] then 'reaction mine' else 'reaction'}
+              title={r['who']}
+              disabled={not signedIn}
+              onClick={procedure begin
+                try begin
+                  reactions := react(postId, r['emoji']);
+                end catch(ex) begin
+                  tone := 'danger';
+                  msg := ex.message;
+                end;
+              end}
+            >{r['emoji']} <span>{r['n']}</span></button>
+          )}
+          {signedIn ? (
+            <button
+              type="button"
+              class="reaction add"
+              aria-label="Add a reaction"
+              aria-expanded={(panel = 'react') ? 'true' : 'false'}
+              onClick={procedure begin if panel = 'react' then begin panel := ''; end else begin panel := 'react'; end; end}
+            >☺+</button>
+          ) : null}
+        </div>
+
+        <div class="post-tools">
+          {(edits > 0) ? (
+            <button
+              type="button"
+              class="tool"
+              title="See what changed"
+              onClick={procedure begin
+                if panel = 'history' then begin
+                  panel := '';
+                end else begin
+                  busy := true;
+                  try begin
+                    history := revisionsOf(postId);
+                    panel := 'history';
+                  end catch(ex) begin
+                    tone := 'danger';
+                    msg := ex.message;
+                  end;
+                  busy := false;
+                end;
+              end}
+            >✎ edited{(edits > 1) ? (' ×' + str(edits)) : ''}</button>
+          ) : null}
+          {(signedIn and (not locked) and (not isDeleted)) ? (
+            <button
+              type="button"
+              class="tool"
+              onClick={procedure begin
+                let sel := trimStr(str(window.getSelection()));
+                let qtext := quote;
+                if sel <> '' then begin qtext := sel; end;
+                let sep := "";
+                if draft <> '' then begin sep := "\n\n"; end;
+                draft := draft + sep + "[quote=" + author + "#" + postId + "]\n" + qtext + "\n[/quote]\n\n";
+                replyTo := { id: postId, number: number, username: author };
+                let ta := document.getElementById('composer-body');
+                if ta then begin ta.focus(); end;
+              end}
+            >❝ Quote</button>
+          ) : null}
+          {(signedIn and (not locked) and (not isDeleted)) ? (
+            <button
+              type="button"
+              class="tool"
+              onClick={procedure begin
+                replyTo := { id: postId, number: number, username: author };
+                let ta := document.getElementById('composer-body');
+                if ta then begin ta.focus(); end;
+              end}
+            >↩ Reply</button>
+          ) : null}
+          <button
+            type="button"
+            class="tool"
+            title="Copy a link to this post"
+            onClick={procedure begin
+              navigator.clipboard.writeText(location.origin + '/p/' + postId);
+              tone := 'success';
+              msg := 'Link copied.';
+              setTimeout(() => begin msg := ''; end, 1800);
+            end}
+          >🔗</button>
+          {signedIn ? (
+            <button
+              type="button"
+              class={bookmarked ? 'tool on' : 'tool'}
+              aria-pressed={bookmarked ? 'true' : 'false'}
+              title={bookmarked ? 'Remove bookmark' : 'Bookmark'}
+              onClick={procedure begin
+                bookmarked := not bookmarked;
+                bookmarked := bookmark(postId);
+              end}
+            >{bookmarked ? '★' : '☆'}</button>
+          ) : null}
+          {canAccept ? (
+            <button
+              type="button"
+              class={isSolution ? 'tool accept on' : 'tool accept'}
+              disabled={busy}
+              onClick={procedure begin
+                busy := true;
+                try begin
+                  let dst := acceptAnswer(postId);
+                  navigate(dst);
+                end catch(ex) begin
+                  tone := 'danger';
+                  msg := ex.message;
+                end;
+                busy := false;
+              end}
+            >{isSolution ? '✓ Solution' : '✓ Accept'}</button>
+          ) : null}
+          {signedIn ? (
+            <button
+              type="button"
+              class="tool"
+              aria-label="More actions"
+              aria-expanded={(panel = 'more') ? 'true' : 'false'}
+              onClick={procedure begin if panel = 'more' then begin panel := ''; end else begin panel := 'more'; end; end}
+            >⋯</button>
+          ) : null}
+        </div>
+      </div>
+
+      {(msg <> '') ? (<div class={'flash flash-' + str(tone)} role="status">{msg}</div>) : null}
+
+      {(panel = 'react') ? (
+        <div class="panel react-panel" role="group" aria-label="Reactions">
+          {map(reactionChoices, em =>
+            <button
+              type="button"
+              class="react-choice"
+              onClick={procedure begin
+                try begin
+                  reactions := react(postId, em);
+                  panel := '';
+                end catch(ex) begin
+                  tone := 'danger';
+                  msg := ex.message;
+                end;
+              end}
+            >{em}</button>
+          )}
+        </div>
+      ) : null}
+
+      {(panel = 'more') ? (
+        <div class="panel more-panel">
+          {(canEdit and (not isDeleted)) ? (
+            <button type="button" class="btn btn-sm" onClick={procedure begin editBody := body; panel := 'edit'; end}>Edit</button>
+          ) : null}
+          {(not own) ? (
+            <button type="button" class="btn btn-sm" onClick={procedure begin panel := 'flag'; end}>⚑ Flag</button>
+          ) : null}
+          {((own or staff) and (not isDeleted)) ? (
+            <button
+              type="button"
+              class="btn btn-sm btn-danger"
+              onClick={procedure begin
+                let qMsg := 'Delete this post?';
+                if isFirst then begin qMsg := 'Delete this whole thread?'; end;
+                if confirm(qMsg) then begin
+                  try begin
+                    let r := removePost(postId, '');
+                    if r['redirect'] <> '' then begin
+                      navigate(r['redirect']);
+                    end else begin
+                      isDeleted := true;
+                      panel := '';
+                      tone := 'info';
+                      msg := 'Post deleted.';
+                      let el := document.getElementById('p' + number);
+                      if el then begin el.classList.add('is-deleted'); end;
+                    end;
+                  end catch(ex) begin
+                    tone := 'danger';
+                    msg := ex.message;
+                  end;
+                end;
+              end}
+            >Delete</button>
+          ) : null}
+          {(staff and isDeleted) ? (
+            <button
+              type="button"
+              class="btn btn-sm"
+              onClick={procedure begin
+                let ok := undeletePost(postId);
+                isDeleted := not ok;
+                msg := 'Restored. Reload to see it in place.';
+                tone := 'success';
+              end}
+            >Restore</button>
+          ) : null}
+          {(staff and (not isDeleted)) ? (
+            <button
+              type="button"
+              class="btn btn-sm"
+              onClick={procedure begin
+                isHidden := setHidden(postId, not isHidden, 'Hidden by a moderator');
+                tone := 'info';
+                if isHidden then begin msg := 'Hidden from members.'; end else begin msg := 'Visible again.'; end;
+              end}
+            >{isHidden ? 'Unhide' : 'Hide'}</button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {(panel = 'edit') ? (
+        <form
+          class="panel edit-panel"
+          onSubmit={procedure(e) begin
+            e.preventDefault();
+            busy := true;
+            try begin
+              let r := saveEdit(postId, editBody, editReason);
+              let el := document.getElementById('post-body-' + postId);
+              if el then begin el.innerHTML := r['html']; end;
+              edits := r['editCount'];
+              panel := '';
+              editReason := '';
+              tone := 'success';
+              msg := 'Saved.';
+            end catch(ex) begin
+              tone := 'danger';
+              msg := ex.message;
+            end;
+            busy := false;
+          end}
+        >
+          <label class="sr-only" for={'edit-' + str(postId)}>Edit post</label>
+          <textarea id={'edit-' + str(postId)} class="editor-textarea" rows="8" value={editBody} onInput={procedure(e) begin editBody := e.target.value; end}></textarea>
+          <div class="edit-row">
+            <input type="text" class="input" placeholder="Reason for the edit (optional, shown in the history)" value={editReason} onInput={procedure(e) begin editReason := e.target.value; end} />
+            <button type="button" class="btn btn-ghost btn-sm" onClick={procedure begin panel := ''; end}>Cancel</button>
+            <button type="submit" class="btn btn-primary btn-sm" disabled={busy or (trimStr(editBody) = '')}>{busy ? 'Saving…' : 'Save edit'}</button>
+          </div>
+          <div class="hint">Edits in the first 5 minutes don’t create a revision.</div>
+        </form>
+      ) : null}
+
+      {(panel = 'flag') ? (
+        <form
+          class="panel flag-panel"
+          onSubmit={procedure(e) begin
+            e.preventDefault();
+            busy := true;
+            try begin
+              let r := flag(postId, flagReason, flagDetail);
+              panel := '';
+              tone := 'success';
+              if r['hidden'] then begin
+                msg := 'Thanks. Enough members flagged this post that it is now hidden until a moderator reviews it.';
+              end else begin
+                msg := 'Thanks. A moderator will take a look.';
+              end;
+              flagDetail := '';
+            end catch(ex) begin
+              tone := 'danger';
+              msg := ex.message;
+            end;
+            busy := false;
+          end}
+        >
+          <fieldset>
+            <legend>Why should moderators look at this post?</legend>
+            {map(flagReasonItems, it =>
+              <label class="radio">
+                <input type="radio" name={'flag-' + str(postId)} value={it['key']} checked={flagReason = it['key']} onChange={procedure begin flagReason := it['key']; end} />
+                {it['label']}
+              </label>
+            )}
+          </fieldset>
+          <textarea
+            class="input"
+            rows="2"
+            placeholder={(flagReason = 'other') ? 'Tell the moderators what is wrong (required)' : 'Anything the moderators should know (optional)'}
+            value={flagDetail}
+            onInput={procedure(e) begin flagDetail := e.target.value; end}
+          ></textarea>
+          <div class="edit-row">
+            <button type="button" class="btn btn-ghost btn-sm" onClick={procedure begin panel := ''; end}>Cancel</button>
+            <button type="submit" class="btn btn-danger btn-sm" disabled={busy}>Send flag</button>
+          </div>
+        </form>
+      ) : null}
+
+      {(panel = 'history') ? (
+        <div class="panel history-panel">
+          <div class="panel-head">
+            <strong>Edit history</strong>
+            <button type="button" class="link-btn" onClick={procedure begin panel := ''; end}>Close</button>
+          </div>
+          {map(history, rev =>
+            <div class="revision">
+              <div class="revision-meta">
+                <strong>{rev['editor']}</strong> edited · {rev['when']}{(rev['reason'] <> '') ? (' · “' + str(rev['reason']) + '”') : ''}
+              </div>
+              <pre class="diff">
+                {map(rev['ops'], op =>
+                  <span class={(op['t'] = '+') ? 'diff-add' : ((op['t'] = '-') ? 'diff-del' : '')}>{op['s']}</span>
+                )}
+              </pre>
+            </div>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+end;
+
+// @Component
+function PostCard(props: TLynVal): TLynNode;
+var
+  post, thread, viewer, a, flairItems, reactionChoices, flagReasonsMap: TLynVal;
+  staff, firstUnread, canAccept, hasHidden: Boolean;
+  cls, postIdAttr, authorIdAttr, bodyIdAttr, flKey: AnsiString;
+  i: SizeInt;
+begin
+  post := props['post'];
+  thread := props['thread'];
+  viewer := props['viewer'];
+  reactionChoices := props['reactionChoices'];
+  flagReasonsMap := props['flagReasons'];
+  firstUnread := props.GetBool('firstUnread', False);
+
+  a := post['author'];
+  staff := (not viewer.IsNull) and ((viewer.GetStr('role') = 'admin') or (viewer.GetStr('role') = 'moderator'));
+  hasHidden := not post['hiddenReason'].IsNull;
+
+  cls := 'post';
+  if post.GetBool('isSolution') then cls := cls + ' is-solution';
+  if post.GetBool('isFirst') then cls := cls + ' is-first';
+  if hasHidden then cls := cls + ' is-hidden';
+  if post.GetBool('deleted') then cls := cls + ' is-deleted';
+
+  postIdAttr := 'p' + IntToStr(post.GetInt('number'));
+  authorIdAttr := postIdAttr + '-by';
+  bodyIdAttr := 'post-body-' + IntToStr(post.GetInt('id'));
+  canAccept := (not viewer.IsNull) and thread.GetBool('qa') and (not post.GetBool('isFirst')) and (not post.GetBool('deleted')) and (thread.GetBool('isAuthor') or staff);
+
+  flairItems := LynArr;
+  for i := 0 to a['flair'].Len - 1 do
+  begin
+    flKey := a['flair'].At[i].AsStr;
+    if flKey = 'great-answer' then flairItems.Push(LynObj([LynStr('icon'), LynStr('🏆'), LynStr('label'), LynStr('Great Answer')]))
+    else if flKey = 'solver' then flairItems.Push(LynObj([LynStr('icon'), LynStr('✅'), LynStr('label'), LynStr('Solver')]))
+    else if flKey = 'regular' then flairItems.Push(LynObj([LynStr('icon'), LynStr('⭐'), LynStr('label'), LynStr('Regular')]));
+  end;
+
+  Result := (
+    <>
+      {if firstUnread then <div class="unread-divider" id="unread"><span>New since your last visit</span></div> else null}
+      <article class={cls} id={postIdAttr} aria-labelledby={authorIdAttr}>
+        <aside class="post-author">
+          <Avatar name={a['name']} hue={a['hue']} size="lg" username={a['username']} />
+          <div class="post-author-meta">
+            <a class="post-author-name" id={authorIdAttr} href={'/u/' + LowerCase(a.GetStr('username'))}>{a['name']}</a>
+            <div class="post-author-badges">
+              <RoleBadge role={a['role']} />
+              {if a.GetBool('isOp') and (not post.GetBool('isFirst')) then <span class="op-badge" title="Started this thread">OP</span> else null}
+              {map(flairItems, fl => <span class="flair" title={fl['label']}>{fl['icon']}</span>)}
+            </div>
+            <div class="post-author-stats">
+              <span title="Reputation">{ShortNum(a.GetInt('reputation'))} rep</span>
+              <span title={'Trust level ' + IntToStr(a.GetInt('trust'))}>{TrustName(Integer(a.GetInt('trust')))}</span>
+            </div>
+            {if a.GetBool('suspended') then <span class="suspended-tag">suspended</span> else null}
+          </div>
+        </aside>
+        <div class="post-main">
+          <header class="post-head">
+            <span class="post-head-who">
+              <Avatar name={a['name']} hue={a['hue']} size="xs" />
+              <strong>{a['name']}</strong>
+              <span class="muted">@{a['username']}</span>
+            </span>
+            {if not post['replyTo'].IsNull then
+              <a class="reply-to" href={'#p' + IntToStr(post['replyTo'].GetInt('number'))} title="In reply to">
+                ↩ @{post['replyTo']['username']} #{post['replyTo']['number']}
+              </a>
+            else null}
+            <span class="post-head-right">
+              <When ts={post['createdAt']} />
+              <a class="post-number" href={'/p/' + IntToStr(post.GetInt('id'))} title="Link to this post">#{post['number']}</a>
+            </span>
+          </header>
+
+          {if post.GetBool('isSolution') then <div class="solution-banner">✓ Accepted solution</div> else null}
+          {if post.GetBool('deleted') then
+            <div class="notice notice-danger">This post was deleted{if staff then '. Only staff can see it.' else '.'}</div>
+          else null}
+          {if hasHidden and (not post.GetBool('deleted')) then
+            <div class="notice notice-warn">
+              {post['hiddenReason']}.{if staff or post.GetBool('own') then ' Others can''t see this post right now.' else ''}
+            </div>
+          else null}
+
+          {(post.GetStr('html') <> '') ? (
+            <div class="post-body md" id={bodyIdAttr} html={post['html']}></div>
+          ) : (
+            <div class="post-body muted">(content hidden)</div>
+          )}
+
+          {if post.GetInt('replyChildren') > 0 then
+            <div class="post-replies-hint muted">
+              {post['replyChildren']} {if post.GetInt('replyChildren') = 1 then 'reply' else 'replies'} to this post
+            </div>
+          else null}
+
+          <PostActions
+            postId={post['id']}
+            number={post['number']}
+            author={a['username']}
+            initialScore={post['score']}
+            initialVote={post['myVote']}
+            initialReactions={post['reactions']}
+            initialBookmarked={post['bookmarked']}
+            editCount={post['editCount']}
+            body={post['body']}
+            quote={post['quote']}
+            signedIn={not viewer.IsNull}
+            own={post['own']}
+            staff={staff}
+            canAccept={canAccept}
+            isSolution={post['isSolution']}
+            isFirst={post['isFirst']}
+            locked={thread['locked']}
+            hidden={hasHidden}
+            deleted={post['deleted']}
+            reactionChoices={reactionChoices}
+            flagReasons={flagReasonsMap}
+          />
+        </div>
+      </article>
+    </>
+  );
+end;

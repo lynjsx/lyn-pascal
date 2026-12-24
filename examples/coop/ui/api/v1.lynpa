@@ -1,0 +1,114 @@
+// @Unit('coop_api')
+uses coop_store, coop_auth;
+
+function BuildLedgerCsv(const Rows: TLynVal): AnsiString;
+var
+  SB: TStringBuilder;
+  I: SizeInt;
+  R: TLynVal;
+begin
+  SB := TStringBuilder.Create(512);
+  try
+    SB.Append('id,date,reference,account,type,amount,balance_after,note' + #10);
+    for I := 0 to Rows.Len - 1 do
+    begin
+      R := Rows.At[I];
+      SB.Append(IntToStr(R.GetInt('id')) + ',');
+      SB.Append(LynSafeCsvCell(R.GetStr('createdAt')) + ',');
+      SB.Append(LynSafeCsvCell(R.GetStr('reference')) + ',');
+      SB.Append(LynSafeCsvCell(R.GetStr('accountType')) + ',');
+      SB.Append(LynSafeCsvCell(R.GetStr('txnType')) + ',');
+      SB.Append(R['amount'].AsStr('0') + ',');
+      SB.Append(R['balanceAfter'].AsStr('0') + ',');
+      SB.Append(LynSafeCsvCell(R.GetStr('note')) + #10);
+    end;
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+// @Route('GET', '/api/v1/health')
+function apiHealth(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(LynObj([
+    LynStr('ok'), LynBool(True),
+    LynStr('service'), LynStr('bayanicoop-api'),
+    LynStr('runtime'), LynStr('lyn-pascal')
+  ]), 200);
+end;
+
+// @Route('GET', '/api/v1/summary')
+function apiSummary(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(CoopGetPublicSummary, 200);
+end;
+
+// @Route('GET', '/api/v1/members')
+// @Auth
+function apiMembers(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(CoopGetPublicMembers, 200);
+end;
+
+// @Route('GET', '/api/v1/loan-configs')
+function apiLoanConfigs(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(CoopGetPublicLoanConfigs, 200);
+end;
+
+// @Route('GET', '/api/v1/loan-quote')
+function apiLoanQuote(const Req: TLynRequest): TLynResponse;
+var
+  ConfigId: Int64;
+  Principal: Double;
+  TermMonths: Integer;
+  Quote: TLynVal;
+begin
+  ConfigId := Req.Query.GetInt('configId', 1);
+  Principal := Req.Query.GetFloat('principal', 20000);
+  TermMonths := Integer(Req.Query.GetInt('termMonths', 12));
+  Quote := CoopPreviewLoanQuote(ConfigId, Principal, TermMonths, 0);
+  if Quote.IsNull then
+    Exit(LynResJson(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('Loan config not found')]), 404));
+  Result := LynResJson(Quote, 200);
+end;
+
+// @Route('GET', '/api/v1/store/products')
+function apiStoreProducts(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(CoopGetPublicStoreProducts, 200);
+end;
+
+// @Route('GET', '/api/v1/raffles')
+function apiRaffles(const Req: TLynRequest): TLynResponse;
+begin
+  Result := LynResJson(CoopGetPublicRaffles, 200);
+end;
+
+// @Route('GET', '/api/v1/ledger.csv')
+// @Auth
+function apiLedgerCsv(const Req: TLynRequest): TLynResponse;
+var
+  M, Rows: TLynVal;
+begin
+  M := CoopCurrentMember;
+  if CoopIsOffice(M) and (Req.Query.GetStr('all') = '1') then Rows := CoopGetAllLedgerRows
+  else Rows := CoopGetMemberLedgerRows(M.GetInt('id'));
+  Result := LynResMake(200, 'text/csv; charset=utf-8', BuildLedgerCsv(Rows));
+  LynResSetHeader(Result, 'Cache-Control', 'no-store');
+  LynResSetHeader(Result, 'Content-Disposition', 'attachment; filename="bayanicoop-ledger.csv"');
+end;
+
+// @Route('GET', '/export/ledger.csv')
+function exportLedgerCsv(const Req: TLynRequest): TLynResponse;
+var
+  M, Rows: TLynVal;
+begin
+  M := CoopCurrentMember;
+  if M.IsNull then Exit(LynResRedirect('/login', 302));
+  Rows := CoopGetMemberLedgerRows(M.GetInt('id'));
+  Result := LynResMake(200, 'text/csv; charset=utf-8', BuildLedgerCsv(Rows));
+  LynResSetHeader(Result, 'Cache-Control', 'no-store');
+  LynResSetHeader(Result, 'Content-Disposition', 'attachment; filename="bayanicoop-ledger.csv"');
+end;

@@ -1,0 +1,18 @@
+uses coop_store, coop_auth, coop_shell, coop_savings;
+
+// @Page('/savings')
+function Savings(props: TLynVal): TLynNode;
+var
+  m, data, badges: TLynVal;
+begin
+  m := CoopPageMember;
+  data := CoopGetSavingsPageData(m.GetInt('id'));
+  if data.IsNull then LynPageRedirect('/login');
+  badges := CoopGetNavBadges(m.GetInt('id'));
+
+  Result := (
+    <Shell title="Savings & Share Capital" subtitle="Deposit, withdraw, transfer between CBU/Savings/Time Deposit, and post dividends" activePath="/savings" member={data['member']} badges={badges}>
+      <SavingsManager initial={data} />
+    </Shell>
+  );
+end;
