@@ -8,8 +8,8 @@ begin
   LynPageTitle('Sign In — ShiftGrid');
   accounts := slice(demo_accounts, 0, 4);
 
-  email := state(IfThen(LynAuthDemoAllowed, 'elena@shiftgrid.io', ''));
-  password := state(IfThen(LynAuthDemoAllowed, 'demo1234', ''));
+  email := state(IfThen(RosterDemoShown, 'elena@shiftgrid.io', ''));
+  password := state(RosterDemoWord('demo1234'));
   errorMsg := state('');
   busy := state(False);
 
@@ -24,7 +24,7 @@ begin
       </div>
 
       <h1>Sign in to workspace</h1>
-      {if LynAuthDemoAllowed then <p class="muted">While developing, every account's password is <code>demo1234</code>.</p> else null}
+      {if RosterDemoWord('demo1234') <> '' then <p class="muted">Every account's password is <code>{RosterDemoWord('demo1234')}</code> here.</p> else null}
 
       <form
         class="stack"

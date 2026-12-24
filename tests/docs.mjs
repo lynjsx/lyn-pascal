@@ -247,7 +247,8 @@ if (!only) {
   const known = new Set([...code.matchAll(/\b(?:LynEnv|GetEnvironmentVariable)\('([A-Z_]+)'/g)].map(m => m[1]));
   const told = new Set([...read('docs/cli.md').matchAll(/`([A-Z][A-Z_]{3,})`/g)].map(m => m[1]));
   for (const k of known) check(told.has(k) || ['HOME', 'PATH'].includes(k), `docs/cli.md tells about ${k}`);
-  for (const k of told) check(known.has(k), `docs/cli.md: ${k} is read somewhere`);
+  const examples = fs.readdirSync(path.join(ROOT, 'examples'), { recursive: true }).filter(f => /\.(pas|lynpa)$/.test(f) && !f.includes('.lyn-cache')).map(f => read(`examples/${f}`)).join('\n');
+  for (const k of told) check(known.has(k) || examples.includes(`LynEnv('${k}'`), `docs/cli.md: ${k} is read somewhere`);
   // Every name of Lyn's in a guide is in the code
   const names = new Set([...code.matchAll(/\b[A-Za-z_]\w*/g)].map(m => m[0].toLowerCase()));
   for (const f of pages) for (const [n] of read(f).matchAll(/\b(?:T?Lyn|ELyn)[A-Z]\w+/g)) check(names.has(n.toLowerCase()), `${f}: ${n} is in the code`);

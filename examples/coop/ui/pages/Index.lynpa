@@ -37,7 +37,7 @@ begin
         </div>
       </div>
 
-      {if LynAuthDemoAllowed then <div class="card">
+      {if CoopDemoShown then <div class="card">
         <div class="card-header">
           <div>
             <h2 class="card-title">Quick Role Switcher (Demo)</h2>

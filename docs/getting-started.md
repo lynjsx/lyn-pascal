@@ -2,7 +2,7 @@
 
 Lyn Pascal turns `.lynpa` (or `.lpas`) files (Object Pascal with markup in it) into Free Pascal units, and those into one server program. The parts of a page that change in the browser also become JavaScript; the others are only markup.
 
-It is version 0.1.0 and **incubating: early, not security-reviewed, may change**. What isn't there yet is in [Limits](limits.md).
+It is version 0.1.1 and **incubating: early, not security-reviewed, may change**. What isn't there yet is in [Limits](limits.md).
 
 ## What you need
 
@@ -102,7 +102,7 @@ end;
 ./bin/lynpa build my-app --out=dist
 ```
 
-`my-app/dist` is all that the server needs: the program `server`, `lyn.json`, `public/`, the migrations, and `assets/` with the browser's files. The program is for the kind of computer you built it on.
+`dist` is all that the server needs: the program `server`, `lyn.json`, `public/`, the migrations, and `assets/` with the browser's files. The program is for the kind of computer you built it on.
 
 ```bash
 export APP_ENV=production

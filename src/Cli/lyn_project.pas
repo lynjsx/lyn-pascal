@@ -144,13 +144,12 @@ end;
 
 function LynFindFrameworkRoot: AnsiString;
 var
-  EnvRoot, ExeDir, Cand: AnsiString;
+  EnvRoot, Cand: AnsiString;
 begin
   EnvRoot := LynEnv('LYN_PASCAL_ROOT', '');
   if (EnvRoot <> '') and DirectoryExists(LynJoinPath(EnvRoot, 'src')) then Exit(EnvRoot);
 
-  ExeDir := ExtractFileDir(ParamStr(0));
-  Cand := ExpandFileName(LynJoinPath(ExeDir, '..'));
+  Cand := ExpandFileName(LynJoinPath(LynExeDir, '..'));
   if DirectoryExists(LynJoinPath(Cand, 'src')) then Exit(Cand);
 
   Cand := ExpandFileName('.');
@@ -1333,6 +1332,31 @@ begin
   Result := Become(Root, All);
 end;
 
+{ Who may use it, from the lines above it }
+function WhoMayUse(const C: TLynCompiledComponent): AnsiString;
+var
+  I: SizeInt;
+  ForPages: Boolean;
+
+  procedure Also(const S: AnsiString);
+  begin
+    if Result <> '' then Result := Result + ', ';
+    Result := Result + S;
+  end;
+
+begin
+  Result := '';
+  ForPages := C.IsPublic or not C.HasAdmin;
+  for I := 0 to High(C.Directives) do ForPages := ForPages or (C.Directives[I].Name = 'rpc') or (C.Directives[I].Name = 'server');
+  if (C.Kind = dkRpc) and not ForPages then Also('Lyn Admin');
+  if C.AuthRole <> '' then Also('role ' + C.AuthRole)
+  else if C.HasAuth then Also('signed in');
+  if C.PermKey <> '' then Also('permission ' + C.PermKey);
+  if C.MiddlewareName <> '' then Also('middleware ' + C.MiddlewareName);
+  if (Result = '') and (C.Kind = dkRpc) and C.HasAdmin and not C.IsPublic then Result := 'Lyn Admin';
+  if (Result = '') and (C.Kind in [dkPage, dkRoute, dkRpc]) then Result := 'everybody';
+end;
+
 procedure LynListProject(const RootDir: AnsiString; AsJson: Boolean);
 var
   Chk: TLynCheckResult;
@@ -1369,10 +1393,11 @@ begin
         LynStr('route'), LynStr(Comp.RoutePath),
         LynStr('method'), LynStr(Comp.RouteMethod),
         LynStr('interactive'), LynBool(Comp.IsInteractive),
+        LynStr('access'), LynStr(WhoMayUse(Comp)),
         LynStr('file'), LynStr(Chk.Compiled[I].SourceFile)
       ]));
       if not AsJson then
-        WriteLn(Format('%-10s %-24s %-20s %s', [KindStr, Comp.Name, Comp.RoutePath, ExtractFileName(Chk.Compiled[I].SourceFile)]));
+        WriteLn(Format('%-10s %-24s %-24s %-28s %s', [KindStr, Comp.Name, Trim(Comp.RouteMethod + ' ' + Comp.RoutePath), WhoMayUse(Comp), ExtractFileName(Chk.Compiled[I].SourceFile)]));
     end;
   if AsJson then WriteLn(OutArr.ToJson);
 end;

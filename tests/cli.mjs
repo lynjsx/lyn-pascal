@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { app, serve, open, rpc, ask, run, check, same, done, view, sleep, TMP, ROOT } from './lib.mjs';
+import { app, serve, open, rpc, ask, run, check, same, done, view, sleep, TMP, ROOT, LYNPA } from './lib.mjs';
 
 const text = f => fs.readFileSync(f, 'utf8');
 const until = async (f, ms = 60000) => { for (const t = Date.now(); Date.now() - t < ms;) { if (await f()) return true; await sleep(60); } return false; };
@@ -13,7 +13,19 @@ for (const [args, says] of [[['nonsense'], /nonsense/], [['serve', '--prot=1'], 
   const r = await run(args);
   check(r.code !== 0 && says.test(r.out), `lynpa ${args.join(' ')}`.replace(TMP, '...'), r.out.slice(0, 300));
 }
-check(/^lyn-pascal 0\.1\.0/.test((await run(['version'])).out), 'lynpa version');
+check(/^lyn-pascal 0\.1\.1/.test((await run(['version'])).out), 'lynpa version');
+
+// ---- However lynpa is started, it finds the framework: by its name through PATH, and through links to it ----
+// (from a folder outside the repository, where it would be found by chance)
+const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'lynpa-path-'));
+const small = app('by-name', { 'ui/pages/Index.lynpa': view('Index', '', '  Result := <h1>Hello</h1>;') });
+fs.symlinkSync(LYNPA, path.join(outside, 'whole'));
+fs.symlinkSync('whole', path.join(outside, 'lynpa'));
+for (const [how, bin, PATH] of [['its name', 'lynpa', path.dirname(LYNPA)], ['its name, where PATH has a link', 'lynpa', outside], ['a link to a link', path.join(outside, 'lynpa'), '']]) {
+  const r = await run(['check', small], { bin, cwd: outside, env: { PATH: `${PATH}:${process.env.PATH}`, LYN_PASCAL_ROOT: '' } });
+  check(r.code === 0 && / 0 problems/.test(r.out), `lynpa started by ${how}`, r.out);
+}
+fs.rmSync(outside, { recursive: true, force: true });
 
 // ---- lynpa new ----
 const fresh = name => { const d = path.join(TMP, name); fs.rmSync(d, { recursive: true, force: true }); return d; };
@@ -202,6 +214,23 @@ const db = path.join(site, 'database/app.sqlite');
   check(/scheduled/.test((await sqlite(db, 'select text from notes')).out), 'lynpa schedule:run', r.out);
   r = await run(['list', site]);
   check(/ask_for/.test(r.out) && /Index/.test(r.out), 'lynpa list', r.out);
+  // who may use what
+  const fn = (name, notes) => `${notes}\nfunction ${name}: TLynVal;\nbegin\n  Result := LynStr('x');\nend;\n`;
+  const route = (name, notes) => `${notes}\nfunction ${name}(const Req: TLynRequest): TLynResponse;\nbegin\n  Result := LynResJson(LynObj([]));\nend;\n`;
+  const who = app('who', {
+    'ui/Who.lynpa': [fn('open_one', '// @Rpc\n// @Public'), fn('inside', '// @Rpc\n// @Auth'), fn('staff', "// @Rpc\n// @Auth('staff')"), fn('add', "// @Rpc\n// @Permission('items.add', 'Add', 'Shop')"),
+      fn('both', "// @Rpc\n// @Auth\n// @Permission('items.add', 'Add', 'Shop')"), fn('numbers', "// @Admin(title='Numbers')"), fn('wages', "// @Admin(title='Wages')\n// @Permission('wages.see', 'See', 'Shop')"),
+      route('feed', "// @Route('GET', '/feed')\n// @Auth"), route('all_of_it', "// @Route('POST', '/all')")].join('\n'),
+    'ui/pages/Index.lynpa': view('Index', '', '  Result := <h1>Hello</h1>;', "// @Page('/')"),
+    'ui/pages/Secret.lynpa': view('Secret', '', '  Result := <h1>Hello</h1>;', "// @Page('/secret')\n// @Permission('items.see', 'See', 'Shop')"),
+  });
+  r = await run(['list', who]);
+  const list = JSON.parse((await run(['list', who, '--json'])).out);
+  for (const [name, may] of [['Index', 'everybody'], ['Secret', 'permission items.see'], ['open_one', 'everybody'], ['inside', 'signed in'], ['staff', 'role staff'], ['add', 'permission items.add'], ['both', 'signed in, permission items.add'],
+    ['numbers', 'Lyn Admin'], ['wages', 'Lyn Admin, permission wages.see'], ['feed', 'signed in'], ['all_of_it', 'everybody']]) {
+    check(new RegExp(` ${name} .* ${may} +\\S+$`, 'm').test(r.out), `lynpa list: ${name} is for ${may}`, r.out);
+    same(list.find(x => x.name === name)?.access, may, `and with --json (${name})`);
+  }
 }
 {
   const r = await run(['build', site]);

@@ -214,14 +214,24 @@ begin
   GLynApp.HmrVersion := ExtractFileName(ParamStr(0));
 end;
 
+{ Where this program is: found through PATH when it was started by its name, and behind the links that lead to it }
 function LynExeDir: AnsiString;
 var
-  Exe: AnsiString;
+  Exe, Target: AnsiString;
+  Links: Integer;
 begin
   Exe := fpReadLink('/proc/self/exe');
   if Exe = '' then Exe := ParamStr(0);
   if Pos('/', Exe) = 0 then Exe := ExeSearch(Exe, GetEnvironmentVariable('PATH')); // started by its name
-  Result := ExtractFileDir(ExpandFileName(Exe));
+  Exe := ExpandFileName(Exe);
+  for Links := 1 to 32 do
+  begin
+    Target := fpReadLink(Exe);
+    if Target = '' then Break;
+    if Target[1] <> '/' then Target := LynJoinPath(ExtractFileDir(Exe), Target);
+    Exe := ExpandFileName(Target);
+  end;
+  Result := ExtractFileDir(Exe);
 end;
 
 function LynFindRuntimeDistDir: AnsiString;

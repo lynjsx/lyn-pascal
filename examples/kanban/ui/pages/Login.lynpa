@@ -7,9 +7,9 @@ var
 begin
   LynPageTitle('Sign In — SprintFlow');
   accounts := LynArr;
-  if LynAuthDemoAllowed then accounts := DemoUsers;
-  email := state(IfThen(LynAuthDemoAllowed, 'maya@sprintflow.io', ''));
-  password := state(IfThen(LynAuthDemoAllowed, 'demo1234', ''));
+  if KanbanDemoShown then accounts := DemoUsers;
+  email := state(IfThen(KanbanDemoShown, 'maya@sprintflow.io', ''));
+  password := state(KanbanDemoWord('demo1234'));
   errMsg := state(LynStr(''));
   busy := state(LynBool(False));
 

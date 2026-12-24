@@ -1,6 +1,34 @@
 // @Unit('kanban_actions')
 uses boot;
 
+{ A public demo sets DEMO_LOGIN=on: then anybody may take an account of the example, in production too. The password is
+  DEMO_PASSWORD there. Without DEMO_LOGIN the accounts are only shown while developing, on this computer }
+function KanbanDemoOpen: Boolean;
+begin
+  Result := LynEnv('DEMO_LOGIN', '') = 'on';
+end;
+
+function KanbanDemoShown: Boolean;
+begin
+  Result := LynAuthDemoAllowed or KanbanDemoOpen;
+end;
+
+function KanbanDemoWord(const Known: AnsiString): AnsiString;
+begin
+  Result := '';
+  if LynAuthDemoAllowed then Result := Known
+  else if KanbanDemoOpen then Result := LynEnv('DEMO_PASSWORD', '');
+end;
+
+{ Without a password }
+function KanbanTakeDemo(const U: TLynVal): Boolean;
+begin
+  Result := LynAuthDemo(U);
+  if Result or not KanbanDemoOpen then Exit;
+  LynAuthLogin(U);
+  Result := True;
+end;
+
 function SanitizeUserRow(const Row: TLynVal): TLynVal;
 var
   OutObj: TLynVal;
@@ -113,7 +141,7 @@ begin
   if Row.IsNull then
     Exit(LynObj([LynStr('ok'), LynBool(False), LynStr('error'), LynStr('User account not found.')]));
   CleanUser := SanitizeUserRow(Row);
-  if not LynAuthDemo(CleanUser) then LynThrow(403, 'Without a password this works only while developing, on this computer.');
+  if not KanbanTakeDemo(CleanUser) then LynThrow(403, 'Without a password this works only while developing, on this computer.');
   LynSessionDelete('kanban_signed_out');
   Result := LynObj([LynStr('ok'), LynBool(True), LynStr('user'), CleanUser]);
 end;

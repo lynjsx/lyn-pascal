@@ -47,7 +47,7 @@ end;
 
 ## Layers
 
-`z_index('modal')` is the number for a layer, so that a menu isn't above a dialog: `base` 0, `dropdown` 100, `sticky` 200, `drawer` 300, `modal` 400, `popover` 500, `toast` 600, `tooltip` 700. In a handler `z_index_next('modal')` gives the next number on that layer, for a dialog over a dialog, `z_index_current` the highest one in use, and `z_index_release` goes back to the start. `LynPageHead('<style>' + z_index_css_vars + '</style>')` makes them CSS variables: `var(--z-modal)`.
+`z_index('modal')` is the number for a layer, so that a menu isn't above a dialog: `base` 0, `dropdown` 100, `sticky` 200, `drawer` 300, `modal` 400, `popover` 500, `toast` 600, `tooltip` 700. In a handler `z_index_next('modal')` gives the next number on that layer, for a dialog over a dialog, `z_index_current` the highest one in use, and `z_index_release` gives that number back when the dialog closes. `LynPageHead('<style>' + z_index_css_vars + '</style>')` makes them CSS variables: `var(--z-modal)`.
 
 ## Two that are there
 

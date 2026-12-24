@@ -75,7 +75,7 @@ lynpa queue:work my-app         # does jobs until you stop it
 lynpa queue:work my-app --once  # only those that are there
 ```
 
-The built server does the same: `./dist/server queue:work`. Keep it running with whatever starts your server. Two of them don't do the same job twice. A job that fails is kept with status `failed`, and its text is in the log; [Lyn Studio](studio.md) can start it again, and so can `LynQueueRetry(id)`.
+The built server does the same: `./dist/server queue:work`. Keep it running with whatever starts your server. Two of them don't do the same job twice. A job that raises an error isn't tried again by itself: it is kept with status `failed`, and its text is in the log; [Lyn Studio](studio.md) can start it again, and so can `LynQueueRetry(id)`. A job whose worker ended in the middle of it is begun again by the next worker, up to three times in all.
 
 ### Show how far it is
 

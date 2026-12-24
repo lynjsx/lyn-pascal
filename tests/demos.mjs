@@ -1,5 +1,5 @@
 // The examples: every page as in development, some of what one does there, and what is open to whom in production.
-import { example, serve, open, ask, rpc, check, same, done } from './lib.mjs';
+import { example, serve, open, ask, rpc, check, same, done, sleep } from './lib.mjs';
 
 const only = process.argv.slice(2);
 const wanted = name => !only.length || only.includes(name);
@@ -77,6 +77,18 @@ if (wanted('kanban')) {
   await p.until(() => p.find('.drawer-panel'), 'the drawer of a card');
   same(p.errors, [], 'kanban: no error');
   p.close();
+  const n = await open(s, '/insights', { jar });
+  // The component that every language's Kanban has: a server function, and an if that follows its answer
+  const press = t => n.click(n.all('button').find(b => b.textContent.trim() === t));
+  await press('More');
+  await press('Check the size');
+  await n.until(() => n.text('main').includes('Fits in one sprint') && !n.text('main').includes('Task size:'), 'the answer in place of the form');
+  await press('Change');
+  for (let i = 0; i < 6; i++) await press('More');
+  await press('Check the size');
+  await n.until(() => n.text('main').includes('Split this task'), 'another answer for 8 points');
+  same(n.errors, [], 'kanban: the size of a task');
+  n.close();
   await panels(s, 5);
   await s.stop();
   s = await start('kanban', { env: PRODUCTION });
@@ -94,6 +106,30 @@ if (wanted('kanban')) {
   await refused(s, 'adminCreateMember', ['Eve', 'eve@example.com', 'admin', 'x'], 403, 'a member makes no accounts', lucas.cookie);
   await refused(s, 'deleteKanbanTask', [1], 401, 'nor a guest deletes a task');
   await s.stop();
+}
+
+// A public demo: DEMO_LOGIN=on shows the accounts and their password in production too, and only then
+if (wanted('open')) {
+  const env = { ...PRODUCTION, DEMO_LOGIN: 'on' };
+  for (const [name, fn, arg, word] of [['kanban', 'switchUser', 1, '[type=password]'], ['roster', 'switch_persona', 1, '[type=password]'], ['coop', 'coopSwitchDemo', 'elena@coop.local', '.demo-grid']]) {
+    const s = await start(name, { env });
+    const p = await open(s, '/login', { jar: {} });
+    if (name === 'coop') await p.click(p.all('.demo-btn')[0]);
+    check(p.all('.demo-btn').length > 3 && p.find('[type=password]').value === env.DEMO_PASSWORD && p.find(word), `${name}: a public demo shows its accounts`, p.find('[type=password]')?.value);
+    await p.submit('form');
+    await sleep(300);
+    same(p.errors.filter(e => !/navigation/i.test(String(e))), [], `${name}: no error at the sign-in`);
+    p.close();
+    const taken = await refused(s, fn, [arg], 200, 'one press takes an account of a public demo');
+    same((await ask(s, '/', { cookie: taken.cookie })).status, 200, `${name}: and it is signed in`);
+    same((await ask(s, '/', {})).status === 200 && name !== 'site' ? 'open' : 'asks', 'asks', `${name}: nobody is signed in unasked`);
+    await s.stop();
+    const closed = await start(name, { env: PRODUCTION });
+    const q = await open(closed, '/login', { jar: {} });
+    check(q.all('.demo-btn').length === 0 && q.find('[type=password]').value === '' && !(await ask(closed, '/login')).text.includes(PRODUCTION.DEMO_PASSWORD), `${name}: without DEMO_LOGIN the page shows neither`);
+    q.close();
+    await closed.stop();
+  }
 }
 
 if (wanted('roster')) {

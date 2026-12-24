@@ -80,6 +80,8 @@ export async function serve(dir, options = {}) {
   p.stdout.on('data', d => { s.log += d; });
   p.stderr.on('data', d => { s.log += d; });
   const closed = new Promise(r => p.on('close', (code, sig) => { s.ended = code ?? sig; running.delete(p); r(); }));
+  /** What the server writes arrives after its answer, a moment later on a busy computer */
+  s.logged = async text => { for (let i = 0; i < 250 && !s.log.includes(text); i++) await sleep(20); return s.log.includes(text); };
   s.stop = async () => {
     if (s.ended === null) p.kill('SIGTERM');
     const late = setTimeout(() => p.kill('SIGKILL'), 5000);
