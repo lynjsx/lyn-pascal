@@ -13,7 +13,8 @@ for (const [args, says] of [[['nonsense'], /nonsense/], [['serve', '--prot=1'], 
   const r = await run(args);
   check(r.code !== 0 && says.test(r.out), `lynpa ${args.join(' ')}`.replace(TMP, '...'), r.out.slice(0, 300));
 }
-check(/^lyn-pascal 0\.1\.1/.test((await run(['version'])).out), 'lynpa version');
+const version = text(path.join(ROOT, 'src/Config/lyn_config.pas')).match(/LYN_VERSION = '([^']+)'/)[1];
+check((await run(['version'])).out.startsWith(`lyn-pascal ${version}`), 'lynpa version');
 
 // ---- However lynpa is started, it finds the framework: by its name through PATH, and through links to it ----
 // (from a folder outside the repository, where it would be found by chance)

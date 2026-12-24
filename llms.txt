@@ -1,10 +1,10 @@
 # Lyn Pascal (.lynpa)
 
-> The Free Pascal port of Lyn: components with markup and state in Object Pascal, drawn on the server, live in the browser. Version 0.1.1, incubating: early, not security-reviewed, may change.
+> The Free Pascal port of Lyn: components with markup and state in Object Pascal, drawn on the server, live in the browser. Version 0.2.0, incubating: early, not security-reviewed, may change.
 
 ## Files and commands
 - `ui/**/*.lynpa` or `.lpas` (the same), pages in `ui/pages`, settings in `lyn.json`, start-up code in `app/boot.pas` (`procedure BootstrapInit`), SQL in `database/migrations`
-- `lynpa new|dev|serve|check|build|list|compile|make:migration|make:model|make:crud|ui:list|ui:add|ui:install|migrate|migrate:rollback|migrate:status|queue:work|schedule:run|schedule:work|lsp`
+- `lynpa new|dev|serve|check|build|clear|list|compile|make:page|make:component|make:migration|make:model|make:crud|ui:list|ui:add|ui:install|migrate|migrate:rollback|migrate:status|queue:work|queue:failed|schedule:list|schedule:run|schedule:work|lsp`. `make:crud Product name:string price:float` makes a page for who is signed in; `--public` for everybody
 
 ## Notes above a function (one per line, `// @...`)
 - `@Page('/jobs/:id::int')`, `@Layout`, `@NotFound`, `@Component`: `function Name(props: TLynVal): TLynNode;`

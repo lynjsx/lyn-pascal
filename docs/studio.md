@@ -48,7 +48,7 @@ SQL only reads: one statement at a time, and SQLite itself refuses anything that
 
 ## A page for a table
 
-The generator, or `lynpa make:crud`, writes a page with a table's rows, a form that adds one and **Delete** on each. If there is no such table, it also writes a migration that makes it. Columns that hold secrets (`password`, `remember_token`) or say who may do what (`role`, `is_admin`) are left out, unless you name them. Whole numbers that JavaScript can't hold exactly go to the page as text. The page is yours from then on; put a guard on it (`--auth` asks for a sign-in).
+The generator, or `lynpa make:crud`, writes a page with a table's rows, a form that adds one and **Delete** on each. If there is no such table, it also writes a migration that makes it. Columns that hold secrets (`password`, `remember_token`) or say who may do what (`role`, `is_admin`) are left out, unless you name them. Whole numbers that JavaScript can't hold exactly go to the page as text. The page is yours from then on; with the sign-in option it is for who is signed in, and the page of the accounts (`users`) is for the role `admin`.
 
 ## Components of others
 

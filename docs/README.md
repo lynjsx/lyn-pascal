@@ -1,10 +1,11 @@
 # Lyn Pascal: the guides
 
-Version 0.1.1, **incubating: early, not security-reviewed, may change**. [Limits](limits.md) says what isn't there yet.
+Version 0.2.0, **incubating: early, not security-reviewed, may change**. [Limits](limits.md) says what isn't there yet.
 
 ## The app
 
 - [Getting started](getting-started.md)
+- [New versions](upgrading.md)
 - [Project structure](project-structure.md): folders, `lyn.json`, file extensions
 - [Components and state](components.md)
 - [Pages](pages.md): addresses, layouts, going from page to page

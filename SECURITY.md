@@ -1,6 +1,6 @@
 # Security policy
 
-Lyn Pascal 0.1.1 is **incubating: early, not security-reviewed, may change**.
+Lyn Pascal 0.2.0 is **incubating: early, not security-reviewed, may change**.
 
 ## Reporting a vulnerability
 

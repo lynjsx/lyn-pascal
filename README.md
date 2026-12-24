@@ -4,7 +4,7 @@ Web pages with state, written in Object Pascal: markup in a Pascal function, han
 
 **[Lyn Pascal on lynjsx.com](https://lynjsx.com/pascal)** · [Guides](https://lynjsx.com/pascal/docs) · [Live demos](https://lynjsx.com/pascal/demo)
 
-**Version 0.1.1, incubating: early, not security-reviewed, may change.** It is the Free Pascal port of [Lyn](https://lynjsx.com). What isn't there yet is in [docs/limits.md](docs/limits.md).
+**Version 0.2.0, incubating: early, not security-reviewed, may change.** It is the Free Pascal port of [Lyn](https://lynjsx.com). What isn't there yet is in [docs/limits.md](docs/limits.md).
 
 ```pascal
 // ui/pages/Index.lynpa
@@ -46,21 +46,35 @@ end;
 
 ## Start
 
-You need Free Pascal 3.2.2 or 3.2.4. It is tested on macOS and on Linux.
+You need Free Pascal 3.2.2 or 3.2.4, SQLite and libcurl. It is tested on macOS and on Linux.
 
 ```bash
-make
-./bin/lynpa new my-app
-./bin/lynpa dev my-app       # http://127.0.0.1:8080
-./bin/lynpa check my-app
-./bin/lynpa build my-app     # the server, in dist/
+sudo apt-get update && sudo apt-get install -y git make fpc libsqlite3-0 libcurl4   # Ubuntu 24.04, Debian 12
+xcode-select --install; brew install fpc                                            # macOS
+```
+
+```bash
+git clone https://github.com/lynjsx/lyn-pascal
+make -C lyn-pascal                         # lyn-pascal/bin/lynpa, and the units that apps are compiled with
+export PATH="$PWD/lyn-pascal/bin:$PATH"    # for this terminal; with the whole path also into ~/.profile or ~/.zprofile
+lynpa new my-app
+cd my-app
+lynpa dev
+```
+
+Open http://127.0.0.1:8080 and sign up at `/register`. Lyn Studio, the developer's tools, is at `/_lyn/studio`. `lynpa new` makes an app with a sign-in; `--saas` adds projects that belong to an account, `--minimal` is one page, `--api` has routes only. In the app's folder:
+
+```bash
+lynpa make:crud Product name:string price:float   # a page for a table, with its migration
+lynpa check
+lynpa build                                       # the server, in dist/
 ```
 
 Then read [Getting started](docs/getting-started.md), or all [guides](docs/README.md).
 
 ## Examples
 
-`examples/` has one file (`examples/app.lynpa`), a small site, two boards, a rota for a café, a cooperative and a forum. `./bin/lynpa dev examples/kanban` starts one. They are there to read and to test with, not to run a business with.
+`examples/` has one file (`examples/app.lynpa`), a small site, two boards, a rota for a café, a cooperative and a forum. In the folder of Lyn Pascal, `./bin/lynpa dev examples/kanban` starts one. They are there to read and to test with, not to run a business with.
 
 ## Working on Lyn Pascal
 

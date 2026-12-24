@@ -32,6 +32,7 @@ make test-language # what markup and handlers can say, and what is refused
 make test-secrets # what a visitor may not see is nowhere in the page's data
 make test-core     # the rules of components, state, functions and pages
 make test-cli      # lynpa new, dev, build, migrations, jobs
+make test-new_app  # what lynpa new makes, step by step as it is printed, and each command in it and outside an app
 make test-project  # folders, lyn.json, .env, the two file extensions, lynpa's makers
 make test-contract # what all ports of Lyn promise: live events, details of errors, redirects, work per request
 make test-studio   # each action of Lyn Studio: its guard and its answer

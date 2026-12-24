@@ -169,7 +169,7 @@ let csrfCookie;
   check(nonce && home.headers['content-security-policy']?.includes(`'nonce-${nonce}'`) && !/unsafe-inline/.test(/script-src[^;]*/.exec(home.headers['content-security-policy'])?.[0]), 'H-05: only scripts of the page itself run', home.headers['content-security-policy']);
   check(/<script[^>]* nonce="([^"]+)"/.exec((await ask(s, '/')).text)[1] !== nonce, 'H-05: with a nonce of its own for every answer');
   check(!home.headers['set-cookie'], 'who only looks gets no cookie', home.headers['set-cookie']);
-  check(!/lyn-?pascal|fpc|0\.1\.\d/i.test(JSON.stringify(home.headers) + (await ask(s, '/_lyn/health')).text), 'H-04: no version in the headers or in /_lyn/health');
+  check(!/lyn-?pascal|fpc|0\.[1-9]\d*\.\d/i.test(JSON.stringify(home.headers) + (await ask(s, '/_lyn/health')).text), 'H-04: no version in the headers or in /_lyn/health');
   const mine = await ask(s, '/', { cookie: mia });
   check(mine.text.includes('Mia') && /private/.test(mine.headers['cache-control']) && /no-cache|no-store/.test(mine.headers['cache-control']), 'H-39: no cache keeps the page of an account', mine.headers['cache-control']);
   for (const u of ['/%73taff', '/staff/', '//staff', '/./staff', '/x/../staff']) check((await ask(s, u, { cookie: mia })).status >= 300, `H-39: ${u} is no way around a guard`);
