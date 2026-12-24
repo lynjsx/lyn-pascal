@@ -141,6 +141,9 @@ procedure Values;
 var
   O, A, B: TLynVal;
   Ok: Boolean;
+  F, G: Double;
+  N: Int64;
+  Whole: Boolean;
   S: AnsiString;
 begin
   O := LynJsonDecode('{"z":1,"10":2,"a":{"y":true,"b":null},"2":[1,2.5,"x"]}', Ok);
@@ -164,7 +167,13 @@ begin
   B := A.Clone;
   B['n'] := LynInt(2);
   Same(A.GetInt('n'), 1, 'a clone is its own');
-  Same(LynFloatToStr(0.1 + 0.2), '0.30000000000000004', 'numbers as the browser writes them');
+  // (variables: FPC works out 0.1 + 0.2 itself, on Linux with more digits than a Double has)
+  F := 0.1;
+  G := 0.2;
+  Same(LynFloatToStr(F + G), '0.30000000000000004', 'numbers as the browser writes them');
+  Same(LynFloatToStr(1.7976931348623157e308) + ' ' + LynFloatToStr(-5e-324), '1.7976931348623157e+308 -5e-324', 'the largest and the smallest');
+  Same(LynFloatToStr(LynStr('9007199254740993.0').AsFloat), '9007199254740992', 'read once, not first with more digits than there are');
+  Same(Ord(LynTryStrToNum('1.8e308', F, N, Whole)) + Ord(LynTryStrToNum('-1e9999', F, N, Whole)) + Ord(LynTryStrToNum(StringOfChar('9', 399), F, N, Whole)), 0, 'too large is no number');
   Same(LynFloatToStr(1e21), '1e+21', 'large ones too');
   Same(LynFloatToStr(100.0), '100', 'and whole ones');
   Same((LynInt(10) + LynInt(5) * LynInt(2)).AsInt, 20, 'operators');

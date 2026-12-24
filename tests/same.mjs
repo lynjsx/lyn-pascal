@@ -6,7 +6,7 @@ import { app, serve, open, check, same, done, view } from './lib.mjs';
 // The names are state: see STATE
 const EXPRESSIONS = [
   'text', 'empty', 'n', 'dec', 'neg', 'big', 'none', 'yes', 'no', "json['name']", "json['missing']", "json['deep']['x']", "json['t']", "json['nul']", 'list', 'list[1]', 'list[9]', "rows[0]['s']",
-  'n + 1', 'n * dec', 'n / 2', '10 / 4', '10 div 4', '-7 div 2', '-7 mod 3', '7 mod 4', 'n - 100', '0.1 + 0.2', '-n', '3 * 1.5', 'big + 1', '1.0', '1.50', '1e21', '0.000001', '0.0000001', '100000000 * 100000000', '1234567890123',
+  'n + 1', 'n * dec', 'n / 2', '10 / 4', '10 div 4', '-7 div 2', '-7 mod 3', '7 mod 4', 'n - 100', '0.1 + 0.2', 'whole * 0.1', 'whole * 0.1 + 0.2', 'whole / 0.7', '-n', '3 * 1.5', 'big + 1', '1.0', '1.50', '1e21', '0.000001', '0.0000001', '100000000 * 100000000', '1234567890123',
   "text + '!'", "str(n) + ' x ' + str(dec)", "'a' + empty + 'b'", "'5' + '2'", "'it''s'", "json['name'] + ' L.'", "str(json['nul'])", "str(json['t'])", "str(dec)", "str(1e21)",
   "if n = 7 then 'yes' else 'no'", "if n <> 7 then 1 else 2", "if text = 'Tea & <b>cup</b>' then 'same' else 'other'", "if (n > 3) and (dec < 5) then 1 else 2", "if (n = 1) or (n = 7) then 1 else 2", "if (n = 1) xor (n = 7) then 1 else 2",
   "if not (n = 7) then 1 else 2", "if 'b' > 'a' then 1 else 2", "if '10' < '9' then 1 else 2", "if n >= 7 then 'ge' else 'lt'", "if n in [1, 7] then 'in' else 'out'", "if yes then 't' else 'f'", "if none = null then 'null' else 'some'", "if empty = null then 'null' else 'some'",

@@ -1512,6 +1512,23 @@ end;
 
 { Numbers and text }
 
+function c_strtod(S: PAnsiChar; Rest: PPAnsiChar): Double; cdecl; external 'c' name 'strtod';
+
+{ The Double nearest to a decimal number, as in JavaScript; infinite when it is too large. (Val goes through Extended where
+  there is one: on Linux it rounded twice, and raised for 1e999.) S has been looked at: strtod reads more than numbers }
+function Nearest(const S: AnsiString): Double;
+var
+  Was: TFPUExceptionMask;
+begin
+  Was := SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  try
+    Result := c_strtod(PAnsiChar(S), nil);
+    ClearExceptions(False);
+  finally
+    SetExceptionMask(Was);
+  end;
+end;
+
 function LynTryStrToNum(const S: AnsiString; out F: Double; out N: Int64; out IsInt: Boolean): Boolean;
 var
   T: AnsiString;
@@ -1556,16 +1573,15 @@ begin
     N := 0;
     IsInt := False; // larger than Int64
   end;
-  Val(T, F, Code);
-  Result := (Code = 0) and not IsNan(F) and not IsInfinite(F);
+  F := Nearest(T);
+  Result := not IsNan(F) and not IsInfinite(F);
+  if not Result then F := 0;
 end;
 
 function LynFloatToStr(F: Double): AnsiString;
 var
   Raw, Digits: AnsiString;
-  First, Prec, Code: Integer;
-  Exp10, E: Integer;
-  Back: Double;
+  First, Prec, Exp10, E: Integer;
   Neg: Boolean;
 begin
   if IsNan(F) or IsInfinite(F) then Exit('');
@@ -1579,13 +1595,20 @@ begin
   begin
     System.Str(F: Prec + 8, Raw);
     Raw := Trim(Raw);
-    Val(Raw, Back, Code);
-    if (Code = 0) and (Back = F) then Break;
+    if Nearest(Raw) = F then Break;
   end;
   E := Pos('E', Raw);
   Exp10 := StrToInt(Copy(Raw, E + 1, 10));
   Digits := Raw[1] + Copy(Raw, 3, E - 3);
   while (Length(Digits) > 1) and (Digits[Length(Digits)] = '0') do SetLength(Digits, Length(Digits) - 1);
+  // Str gives two digits at least, and for the very smallest one is enough
+  if (First = 0) and (Length(Digits) = 2) and (Digits[1] < '9') then
+    for E := 0 to 1 do
+      if Nearest(Chr(Ord(Digits[1]) + E) + 'e' + IntToStr(Exp10)) = F then
+      begin
+        Digits := Chr(Ord(Digits[1]) + E);
+        Break;
+      end;
   if (Exp10 >= 21) or (Exp10 < -6) then
   begin
     Result := Digits[1];
