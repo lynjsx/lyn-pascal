@@ -182,7 +182,7 @@ for (const inDb of [true, false]) {
   for (const [url, place, kind, what] of seen) {
     const mine = await ask(s, url), far = await ask(s, url, { headers: FROM });
     check(mine.status === 500 && mine.text.includes(kind) && mine.text.includes(place) && mine.text.includes('&gt; '), `22: ${what}: the page names ${place}`, mine.text.slice(-900));
-    check(s.log.includes(place), `22: and the terminal (${url})`, s.log.slice(-400));
+    check(await s.logged(place), `22: and the terminal (${url})`, s.log.slice(-400));
     check(far.status === 500 && ![kind, 'stock', 'lynpa', TMP, 'shelf', 'too far'].some(w => far.text.includes(w)) && /in the terminal/.test(far.text), '17: somebody else reads where the details are, and no detail', far.text);
   }
   const mine = await rpc(s, 'fail_here', [1]), far = await rpc(s, 'fail_here', [1], { headers: FROM });

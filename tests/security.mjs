@@ -330,7 +330,7 @@ s = await serve(dir, { env: { ...PROD, LYN_ADMIN_PASSWORD: 'the-operator-passwor
   same([broken.status, broken.text.includes('secret detail')], [500, false], 'H-02: production doesn\'t say why');
   const f = await rpc(s, 'fails');
   same([f.status, f.text.includes('secret detail')], [500, false], 'H-02: nor does a function');
-  check(s.log.includes('secret detail'), 'H-02: the log does', s.log.slice(-300));
+  check(await s.logged('secret detail'), 'H-02: the log does', s.log.slice(-300));
   same((await post(s, '/_lyn/admin/api/dev-login', { id: '1' }, ADMIN)).status, 403, 'H-01: no sign-in without a password');
   check(!/Ann|ann@/.test((await ask(s, '/_lyn/admin/login')).text), 'H-01: nor does the page name an account');
   const own = await post(s, '/_lyn/admin/api/login', { email: 'admin', password: 'the-operator-password' }, ADMIN);
