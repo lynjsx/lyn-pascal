@@ -171,7 +171,7 @@ begin
   F := 0.1;
   G := 0.2;
   Same(LynFloatToStr(F + G), '0.30000000000000004', 'numbers as the browser writes them');
-  Same(LynFloatToStr(1.7976931348623157e308) + ' ' + LynFloatToStr(-5e-324), '1.7976931348623157e+308 -5e-324', 'the largest and the smallest');
+  Same(LynFloatToStr(1.7976931348623157e308) + ' ' + LynFloatToStr(-5e-324) + ' ' + LynFloatToStr(9.9e-324) + ' ' + LynFloatToStr(1.5e-323), '1.7976931348623157e+308 -5e-324 1e-323 1.5e-323', 'the largest and the smallest');
   Same(LynFloatToStr(LynStr('9007199254740993.0').AsFloat), '9007199254740992', 'read once, not first with more digits than there are');
   Same(Ord(LynTryStrToNum('1.8e308', F, N, Whole)) + Ord(LynTryStrToNum('-1e9999', F, N, Whole)) + Ord(LynTryStrToNum(StringOfChar('9', 399), F, N, Whole)), 0, 'too large is no number');
   Same(LynFloatToStr(1e21), '1e+21', 'large ones too');

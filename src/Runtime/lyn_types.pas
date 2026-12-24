@@ -1602,13 +1602,15 @@ begin
   Digits := Raw[1] + Copy(Raw, 3, E - 3);
   while (Length(Digits) > 1) and (Digits[Length(Digits)] = '0') do SetLength(Digits, Length(Digits) - 1);
   // Str gives two digits at least, and for the very smallest one is enough
-  if (First = 0) and (Length(Digits) = 2) and (Digits[1] < '9') then
-    for E := 0 to 1 do
-      if Nearest(Chr(Ord(Digits[1]) + E) + 'e' + IntToStr(Exp10)) = F then
-      begin
-        Digits := Chr(Ord(Digits[1]) + E);
-        Break;
-      end;
+  if (First = 0) and (Length(Digits) = 2) then
+  begin
+    E := (StrToInt(Digits) + 5) div 10; // 10 for 9.9
+    if Nearest(IntToStr(E) + 'e' + IntToStr(Exp10)) = F then
+    begin
+      Digits := Copy(IntToStr(E), 1, 1);
+      Inc(Exp10, Ord(E = 10));
+    end;
+  end;
   if (Exp10 >= 21) or (Exp10 < -6) then
   begin
     Result := Digits[1];
