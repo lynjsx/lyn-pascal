@@ -312,6 +312,7 @@ await s.stop();
 // ---- UI Kit: components, bundles, and a page for a table; lynpa dev starts the app again with each ----
 const kit = app('kit', { 'app/boot.pas': BOOT.replace('  LynPermGrantRole', `  DbExec('CREATE TABLE IF NOT EXISTS parcels (id INTEGER PRIMARY KEY, label TEXT, code TEXT UNIQUE, parent INTEGER REFERENCES parcels (id), weight REAL, pieces INTEGER NOT NULL)');
   DbExec('CREATE TABLE IF NOT EXISTS staff (id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT ''member'', is_admin INTEGER, password_hash TEXT NOT NULL)');
+  DbExec('INSERT OR IGNORE INTO staff VALUES (1, ''Ada'', ''admin'', 1, ''hash-of-ada''), (2, ''Ben'', ''member'', 0, ''hash-of-ben'')');
   DbExec('CREATE TABLE IF NOT EXISTS "order" (id INTEGER PRIMARY KEY, "group" INTEGER)');
   DbExec('CREATE TABLE IF NOT EXISTS "my old things" (id INTEGER PRIMARY KEY, name TEXT)');
   DbExec('CREATE TRIGGER IF NOT EXISTS keep BEFORE DELETE ON parcels WHEN OLD.id = 13 BEGIN SELECT RAISE(IGNORE); END');
@@ -358,8 +359,11 @@ for (const model of ['parcels', 'order', 'my old things', 'users', 'staff']) sam
 c = await run(['check', kit]);
 same([c.code, c.code ? c.out.slice(-900) : ''], [0, ''], 'the pages compile');
 const TOLD = f => fs.readFileSync(path.join(kit, f), 'utf8');
-await until(async () => (await ask(k, '/users')).text.includes('ada@example.com') && (await ask(k, '/parcels')).status === 200, 'the pages are there');
-const people = await ask(k, '/users');
+await until(async () => (await ask(k, '/parcels')).status === 200 && (await ask(k, '/staff')).status === 200, 'the pages are there');
+const asBen = await kpost('impersonation/start', { id: 2 }), asAda = await kpost('impersonation/start', { id: 1 });
+const people = await ask(k, '/users', { cookie: asAda.cookie });
+check((await ask(k, '/users')).status !== 200 && (await ask(k, '/users', { cookie: asBen.cookie })).status !== 200, 'the page of the accounts is neither for visitors nor for members');
+same([people.status, people.text.includes('ada@example.com')], [200, true], 'but for the role admin');
 check(!/hash-of|password_hash/.test(people.text), 'no secret of the table on its page');
 check(!/^(?!\s*\/\/).*\b(password_hash|role(?!=))\b/m.test(TOLD('ui/pages/users.lynpa')) && !/hash-of/.test(TOLD('ui/pages/users.lynpa')), 'nor a field for it, or for who may do what', TOLD('ui/pages/users.lynpa').slice(0, 900));
 same(TOLD('ui/pages/staff.lynpa').split('\n').filter(l => /^\/\/ Not on this page/.test(l)).map(l => /page: (\w+)/.exec(l)[1]).sort(), ['password_hash', 'role'], 'it says which ones a row must have');

@@ -177,13 +177,16 @@ for (const [preset, ext] of [['default', 'lynpa'], ['minimal', 'lpas'], ['api', 
   r = await run(['make:crud', 'Product', dir, '--fields=name:string, price:float, sold:bool']);
   check(r.code === 0 && files(dir).some(f => /ui\/pages\/.*product.*\.lpas$/i.test(f)), 'lynpa make:crud', r.out + files(dir));
   r = await run(['make:crud', 'Product', dir, '--fields=name']);
+  check(r.code !== 0 && /hasn't run yet: run it first/.test(r.out), 'nor again while its migration waits', r.out);
+  same((await run(['migrate', dir])).code, 0, 'which lynpa migrate runs');
+  r = await run(['make:crud', 'Product', dir, '--fields=name']);
   check(r.code !== 0 && /already/.test(r.out), 'not twice', r.out);
   same((await run(['make:model', 'Product', dir])).code, 0, 'lynpa make:model');
   const c = await checked(dir);
   check(c.ok, 'all of it compiles', c.out);
   same((await run(['migrate', dir])).code, 0, 'its migration');
+  const url = /Its address: (\S+)/.exec((await run(['make:crud', 'Product', dir, '--fields=name:string, price:float, sold:bool', '--force', '--public'])).out)?.[1];
   const s = await serve(dir);
-  const url = /Its address: (\S+)/.exec((await run(['make:crud', 'Product', dir, '--fields=name:string, price:float, sold:bool', '--force'])).out)?.[1];
   same((await ask(s, url || '/none')).status, 200, 'and its page');
   await s.stop();
 

@@ -890,6 +890,7 @@ end;
 
 function Answer(const Action: AnsiString; const Req: TLynRequest; const Cfg: TLynConfig; const Body: TLynVal): TLynVal;
 var
+  Made: AnsiString;
   Id, Email, Name: AnsiString;
   Who, Row: TLynVal;
   Names: TStringArray;
@@ -1012,7 +1013,7 @@ begin
     'ui/remote/preview': Result := LynUiRemotePreview(Trim(Asked(Req, 'file')), Trim(Asked(Req, 'repo')), Trim(Asked(Req, 'branch')));
     'ui/remote/install': Result := LynUiRemoteInstall(Cfg, Trim(Text_(Body, 'file')), Trim(Text_(Body, 'repo')), Trim(Text_(Body, 'branch')), Trim(Text_(Body, 'commit')), Flag(Body, 'force'));
     'ui/add': Result := LynUiAdd(Cfg, Trim(Text_(Body, 'name')), Flag(Body, 'force'));
-    'ui/crud': Result := LynUiCrud(Cfg, Text_(Body, 'model'), Text_(Body, 'fields'), Flag(Body, 'virtual'), Flag(Body, 'auth'), Flag(Body, 'force'));
+    'ui/crud': Result := LynUiCrud(Cfg, Text_(Body, 'model'), Text_(Body, 'fields'), Flag(Body, 'virtual'), Flag(Body, 'auth'), Flag(Body, 'public'), Flag(Body, 'force'), Made);
     'ui/export': Result := LynUiExport(Cfg, Trim(Text_(Body, 'file')), Trim(Text_(Body, 'name')), Trim(Text_(Body, 'version')), Trim(Text_(Body, 'author')), Trim(Text_(Body, 'description')));
     'ui/install': Result := LynUiInstall(Cfg, Text_(Body, 'bundle'), Flag(Body, 'force'));
   else

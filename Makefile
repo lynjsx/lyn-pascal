@@ -7,7 +7,7 @@ FPCFLAGS := -Mobjfpc -Sh -O2 -Cr -Co -vewnhibq $(FU_DIRS) -FUbuild/units -FEbin
 CHECKED  := -Mobjfpc -Sh -O1 -gl -gh -Cr -Co -vewnhibq $(FU_DIRS) -FUbuild/check
 
 SRCS   := $(wildcard src/*.pas src/*/*.pas src/*.lpr)
-SUITES := same language secrets core cli project contract studio admin demos security outbound load tools docs
+SUITES := new_app same language secrets core cli project contract studio admin demos security outbound load tools docs
 
 .PHONY: all runtime test test-units $(SUITES:%=test-%) check-demos clean
 

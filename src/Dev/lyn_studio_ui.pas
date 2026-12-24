@@ -14,7 +14,13 @@ uses
 function LynUiCatalog(const Cfg: TLynConfig): TLynVal;
 function LynUiAdd(const Cfg: TLynConfig; const Name: AnsiString; Force: Boolean): TLynVal;
 { A page that shows a table, adds rows to it and deletes them. Fields: 'name:string, price:float', '' for the table's own }
-function LynUiCrud(const Cfg: TLynConfig; const Model, Fields: AnsiString; Virtual_, Auth, Force: Boolean): TLynVal;
+type
+  { Who may open the page of a table and call its functions }
+  TLynCrudAccess = (caEverybody, caSignedIn, caAdmin);
+{ The accounts are for administrators, unless somebody says that everybody may see them }
+function LynCrudAccess(const Table: AnsiString; Auth, Public_: Boolean): TLynCrudAccess;
+{ Migration: the file that makes the table, when it is a new one }
+function LynUiCrud(const Cfg: TLynConfig; const Model, Fields: AnsiString; Virtual_, Auth, Public_, Force: Boolean; out Migration: AnsiString; const Overwrite: AnsiString = 'tick Overwrite'): TLynVal;
 function LynUiExport(const Cfg: TLynConfig; const FileName, Name, Version, Author, Description: AnsiString): TLynVal;
 function LynUiInstall(const Cfg: TLynConfig; const Bundle: AnsiString; Force: Boolean): TLynVal;
 function LynUiRemote(const Cfg: TLynConfig; const Repo, Branch: AnsiString; Refresh: Boolean): TLynVal;
@@ -75,7 +81,7 @@ begin
 end;
 
 { Writes a source file that fits into the project; its path }
-function WriteSource(const Cfg: TLynConfig; const Dir, Name, Source: AnsiString; const Requires: TLynVal; Force: Boolean): AnsiString;
+function WriteSource(const Cfg: TLynConfig; const Dir, Name, Source: AnsiString; const Requires: TLynVal; Force: Boolean; const Overwrite: AnsiString = 'tick Overwrite'): AnsiString;
 var
   Missing, Msg: AnsiString;
   I: SizeInt;
@@ -83,7 +89,7 @@ var
 begin
   if not SafeName(Name) then Refuse(422, '"' + Copy(Name, 1, 100) + '" isn''t a component name: letters, digits, _ and -');
   Result := SourceTarget(Cfg, Dir, Name);
-  if not Force and FileExists(Result) then Refuse(409, Name + ' is already there: tick Overwrite to replace it');
+  if not Force and FileExists(Result) then Refuse(409, Name + ' is already there: ' + Overwrite + ' to replace it');
   try
     LynCheckOneFile(Result, Source);
   except
@@ -370,7 +376,7 @@ begin
 end;
 
 { The source of the page. Slug: what its address, file and functions are called; only this and PasText get into it }
-function CrudSource(const Comp, Slug, Table, Key, KeyAs, LeftOut, Route: AnsiString; const Fields: TCrudFields; Virtual_, Auth: Boolean): AnsiString;
+function CrudSource(const Comp, Slug, Table, Key, KeyAs, LeftOut, Route: AnsiString; const Fields: TCrudFields; Virtual_: Boolean; Access: TLynCrudAccess): AnsiString;
 var
   B: TStringBuilder;
   I: SizeInt;
@@ -383,7 +389,12 @@ var
 
 begin
   Title := LabelOf(Slug);
-  Guard := StrUtils.IfThen(Auth, '// @Auth(''admin'')', '// @Public');
+  case Access of
+    caAdmin: Guard := '// @Auth(''admin'')';
+    caSignedIn: Guard := '// @Auth';
+  else
+    Guard := '// @Public';
+  end;
   From := LynQuoteName(Table);
   Cols := LynQuoteName(Key);
   if (Key = 'rowid') or (Key = '_rowid_') or (Key = 'oid') then Cols := Key;
@@ -465,7 +476,7 @@ begin
     P('end;');
     P('');
     P('// @Page(' + PasText(Route) + ')');
-    if Auth then P('// @Auth(''admin'')');
+    if Access <> caEverybody then P(Guard);
     P('function ' + Comp + '(props: TLynVal): TLynNode;');
     P('var');
     P('  list, problem' + StrUtils.IfThen(Virtual_, ', top') + ': TLynVal;');
@@ -564,11 +575,19 @@ begin
   if not Dated then Sql := Sql + ','#10'  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP';
   Sql := Sql + #10');'#10#10'-- down'#10'DROP TABLE ' + LynQuoteName(Table) + ';'#10;
   LynEnsureDir(InFolder(Cfg, Cfg.MigrationsDir));
-  Result := LynJoinPath(InFolder(Cfg, Cfg.MigrationsDir), FormatDateTime('yyyy"_"mm"_"dd"_"hhnnss', LocalTimeToUniversal(Now)) + '_create_' + Snake(Table) + '.sql');
+  Result := LynMigrationPath(InFolder(Cfg, Cfg.MigrationsDir), 'create_' + Snake(Table));
   LynWriteFileText(Result, Sql);
 end;
 
-function LynUiCrud(const Cfg: TLynConfig; const Model, Fields: AnsiString; Virtual_, Auth, Force: Boolean): TLynVal;
+function LynCrudAccess(const Table: AnsiString; Auth, Public_: Boolean): TLynCrudAccess;
+begin
+  if Public_ then Result := caEverybody
+  else if SameText(Table, 'users') then Result := caAdmin
+  else if Auth then Result := caSignedIn
+  else Result := caEverybody;
+end;
+
+function LynUiCrud(const Cfg: TLynConfig; const Model, Fields: AnsiString; Virtual_, Auth, Public_, Force: Boolean; out Migration: AnsiString; const Overwrite: AnsiString): TLynVal;
 var
   Table, Slug, Comp, Route, Key, KeyAs, LeftOut, One, Try_, Path, Source, Why: AnsiString;
   F, Given: TCrudFields;
@@ -576,6 +595,7 @@ var
   Status: TLynVal;
   Exists: Boolean;
 begin
+  Migration := '';
   if Trim(Model) = '' then Refuse(400, 'Model or table name is required');
   if Cfg.PagesDir = '' then Refuse(422, 'This project has no pages folder (lyn.json: "pages": false)');
   if not LynDbInstance.IsOpen then Refuse(422, 'This project has no database (lyn.json: "database")');
@@ -619,31 +639,31 @@ begin
     F := Given;
   end;
   if Length(F) = 0 then
-    Refuse(422, StrUtils.IfThen(Exists, 'The table has no columns to edit', 'There is no such table: give its fields, e.g. name:string, price:float'));
+    Refuse(422, StrUtils.IfThen(Exists, 'The table has no columns to edit', 'There is no such table: give its fields, e.g. name:string, price:float (or start the app once, if app/boot.pas makes it)'));
   if not Exists then
   begin
     Status := LynMigrateStatus;
     for I := 0 to Status.Len - 1 do
-      if EndsStr('_create_' + Table, Status.At[I].GetStr('version')) and not Status.At[I]['applied'].AsBool then
-        Refuse(409, 'The migration ' + Status.At[I].GetStr('version') + ' makes the table ' + Table + ' and hasn''t run yet: run it in Database & Migrations first, or delete the file');
+      if EndsStr('_create_' + Snake(Table), ChangeFileExt(Status.At[I].GetStr('version'), '')) and not Status.At[I]['applied'].AsBool then
+        Refuse(409, 'The migration ' + Status.At[I].GetStr('version') + ' makes the table ' + Table + ' and hasn''t run yet: run it first (lynpa migrate, or Database & Migrations in Studio), or delete the file');
   end;
 
   Slug := Snake(Table);
   Comp := Studly(Slug) + 'Page';
   Route := '/' + Slug;
   Path := SourceTarget(Cfg, InFolder(Cfg, Cfg.PagesDir), Slug);
-  Source := CrudSource(Comp, Slug, Table, Key, KeyAs, LeftOut, Route, F, Virtual_, Auth);
+  Source := CrudSource(Comp, Slug, Table, Key, KeyAs, LeftOut, Route, F, Virtual_, LynCrudAccess(Table, Auth, Public_));
   for I := 0 to High(GLynApp.Pages) do
   begin
     One := LynMetaOf('page', GLynApp.Pages[I].CompName).GetStr('file');
     if (GLynApp.Pages[I].Pattern = Route) and (One <> Below(Cfg, Path)) then
       Refuse(409, One + ' already answers at ' + Route + ', the address of this page');
   end;
-  Path := WriteSource(Cfg, InFolder(Cfg, Cfg.PagesDir), Slug, Source, LynNull, Force);
+  Path := WriteSource(Cfg, InFolder(Cfg, Cfg.PagesDir), Slug, Source, LynNull, Force, Overwrite);
   Result := LynObj([LynStr('ok'), LynBool(True), LynStr('path'), LynStr(Below(Cfg, Path)), LynStr('component'), LynStr(Comp), LynStr('table'), LynStr(Table),
     LynStr('route'), LynStr(Route), LynStr('mode'), LynStr(StrUtils.IfThen(Virtual_, 'Virtual list (up to 5000 rows, only those in view are drawn)', 'Paginated table (25 rows a page)'))]);
   if Exists then Exit;
-  CrudMigration(Cfg, Table, F);
+  Migration := Below(Cfg, CrudMigration(Cfg, Table, F));
 end;
 
 { ---- bundles ---- }
