@@ -144,13 +144,12 @@ end;
 
 function LynFindFrameworkRoot: AnsiString;
 var
-  EnvRoot, ExeDir, Cand: AnsiString;
+  EnvRoot, Cand: AnsiString;
 begin
   EnvRoot := LynEnv('LYN_PASCAL_ROOT', '');
   if (EnvRoot <> '') and DirectoryExists(LynJoinPath(EnvRoot, 'src')) then Exit(EnvRoot);
 
-  ExeDir := ExtractFileDir(ParamStr(0));
-  Cand := ExpandFileName(LynJoinPath(ExeDir, '..'));
+  Cand := ExpandFileName(LynJoinPath(LynExeDir, '..'));
   if DirectoryExists(LynJoinPath(Cand, 'src')) then Exit(Cand);
 
   Cand := ExpandFileName('.');

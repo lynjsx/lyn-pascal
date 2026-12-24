@@ -102,7 +102,7 @@ end;
 ./bin/lynpa build my-app --out=dist
 ```
 
-`my-app/dist` is all that the server needs: the program `server`, `lyn.json`, `public/`, the migrations, and `assets/` with the browser's files. The program is for the kind of computer you built it on.
+`dist` is all that the server needs: the program `server`, `lyn.json`, `public/`, the migrations, and `assets/` with the browser's files. The program is for the kind of computer you built it on.
 
 ```bash
 export APP_ENV=production

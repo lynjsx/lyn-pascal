@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { app, serve, open, rpc, ask, run, check, same, done, view, sleep, TMP, ROOT } from './lib.mjs';
+import { app, serve, open, rpc, ask, run, check, same, done, view, sleep, TMP, ROOT, LYNPA } from './lib.mjs';
 
 const text = f => fs.readFileSync(f, 'utf8');
 const until = async (f, ms = 60000) => { for (const t = Date.now(); Date.now() - t < ms;) { if (await f()) return true; await sleep(60); } return false; };
@@ -14,6 +14,18 @@ for (const [args, says] of [[['nonsense'], /nonsense/], [['serve', '--prot=1'], 
   check(r.code !== 0 && says.test(r.out), `lynpa ${args.join(' ')}`.replace(TMP, '...'), r.out.slice(0, 300));
 }
 check(/^lyn-pascal 0\.1\.0/.test((await run(['version'])).out), 'lynpa version');
+
+// ---- However lynpa is started, it finds the framework: by its name through PATH, and through links to it ----
+// (from a folder outside the repository, where it would be found by chance)
+const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'lynpa-path-'));
+const small = app('by-name', { 'ui/pages/Index.lynpa': view('Index', '', '  Result := <h1>Hello</h1>;') });
+fs.symlinkSync(LYNPA, path.join(outside, 'whole'));
+fs.symlinkSync('whole', path.join(outside, 'lynpa'));
+for (const [how, bin, PATH] of [['its name', 'lynpa', path.dirname(LYNPA)], ['its name, where PATH has a link', 'lynpa', outside], ['a link to a link', path.join(outside, 'lynpa'), '']]) {
+  const r = await run(['check', small], { bin, cwd: outside, env: { PATH: `${PATH}:${process.env.PATH}`, LYN_PASCAL_ROOT: '' } });
+  check(r.code === 0 && / 0 problems/.test(r.out), `lynpa started by ${how}`, r.out);
+}
+fs.rmSync(outside, { recursive: true, force: true });
 
 // ---- lynpa new ----
 const fresh = name => { const d = path.join(TMP, name); fs.rmSync(d, { recursive: true, force: true }); return d; };

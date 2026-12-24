@@ -47,7 +47,9 @@ end;
 
 | | |
 |---|---|
-| `v['name']`, `v[0]` | a part; null when there is none |
+| `v['name']` | a part of a map; null when there is none |
+| `v[0]` | in handlers and markup: an item of a list; null when there is none |
+| `v.At[0]` | in the server's part: the same |
 | `v.GetStr('name', 'none')`, `GetInt`, `GetBool`, `GetFloat` | in the server's part: a part as that type |
 | `v.AsStr`, `AsInt`, `AsFloat`, `AsBool` | in the server's part: the value as that type |
 | `v.Len`, `count(v)` | how many |
