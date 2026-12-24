@@ -4,7 +4,7 @@ Web pages with state, written in Object Pascal: markup in a Pascal function, han
 
 **[Lyn Pascal on lynjsx.com](https://lynjsx.com/pascal)** · [Guides](https://lynjsx.com/pascal/docs) · [Live demos](https://lynjsx.com/pascal/demo)
 
-**Version 0.1.1, incubating: early, not security-reviewed, may change.** It is the Free Pascal port of [Lyn](https://lynjsx.com). What isn't there yet is in [docs/limits.md](docs/limits.md).
+**Version 0.2.0, incubating: early, not security-reviewed, may change.** It is the Free Pascal port of [Lyn](https://lynjsx.com). What isn't there yet is in [docs/limits.md](docs/limits.md).
 
 ```pascal
 // ui/pages/Index.lynpa

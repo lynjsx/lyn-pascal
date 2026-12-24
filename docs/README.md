@@ -1,6 +1,6 @@
 # Lyn Pascal: the guides
 
-Version 0.1.1, **incubating: early, not security-reviewed, may change**. [Limits](limits.md) says what isn't there yet.
+Version 0.2.0, **incubating: early, not security-reviewed, may change**. [Limits](limits.md) says what isn't there yet.
 
 ## The app
 

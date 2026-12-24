@@ -1,6 +1,6 @@
 # Limits
 
-Lyn Pascal is version 0.1.1 and **incubating: early, not security-reviewed, may change**. It is tested, but few have used it. This page says what isn't there, and what behaves in a way you might not expect.
+Lyn Pascal is version 0.2.0 and **incubating: early, not security-reviewed, may change**. It is tested, but few have used it. This page says what isn't there, and what behaves in a way you might not expect.
 
 ## Not there yet
 
