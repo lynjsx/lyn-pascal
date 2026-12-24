@@ -59,7 +59,7 @@ Every key may be left out, and the file too. Folders are relative to the one `ly
 | `components` | Where `lynpa ui:add` and Studio put components | `ui/components` |
 | `extension` | What new source files end in: `lynpa` or `lpas`. Both are always read | `lynpa` |
 | `public` | Files that are served as they are, except those that start with a dot | `public` |
-| `cache` | What is compiled, and what Studio keeps | `.lyn-cache` |
+| `cache` | What is compiled, and what Studio keeps. Give it a folder of its own; a build deletes only what an earlier one made there | `.lyn-cache` |
 | `navigation` | `spa` or `mpa`, see [Pages](pages.md#going-from-page-to-page) | `spa` |
 | `bootstrap` | A unit with `procedure BootstrapInit`, which runs when the app starts | `app/boot.pas`, if it is there |
 | `database` | The SQLite file; `false`: none | `database/app.sqlite` |

@@ -32,6 +32,26 @@ for (const [preset, ext] of [['default', 'lynpa'], ['minimal', 'lpas'], ['api', 
   check(r.code !== 0 && /lynpa or lpas/.test(r.out) && !fs.existsSync(dir), 'an ending that isn\'t one is refused before anything is written', r.out);
 }
 
+// ---- A build tidies up after itself, and deletes nothing of the app's, also with the app as its cache folder ----
+{
+  const own = { 'gen/notes.pas': 'mine', 'gen/table.js': 'mine', 'bin/app_start.sh': 'mine', 'studio/mail/list.json': 'mine', 'studio/mail/a.txt': 'mine',
+    ...Object.fromEntries([1, 2, 3, 4, 5, 6].map(n => [`bin/app_v${n}`, 'mine'])) };
+  const made = Object.fromEntries([1, 2, 3, 4, 5, 6].map(n => [`bin/app_${String(n).repeat(16)}`, 'an old program']));
+  const dir = app('own-cache', { 'ui/pages/Index.lynpa': page('Index', '/', '<main>one</main>'), 'ui/pages/Gone.lynpa': page('Gone', '/gone', '<main>two</main>'), ...own, ...made }, { cache: '.' });
+  const old = new Date(Date.now() - 86400000 * 30);
+  for (const f of Object.keys({ ...own, ...made })) fs.utimesSync(path.join(dir, f), old, old);
+  const s = await serve(dir);
+  same((await ask(s, '/')).status, 200, 'an app with "cache": "." runs');
+  await s.stop();
+  const unit = fs.readdirSync(path.join(dir, 'gen')).find(f => /gone.*\.pas$/i.test(f));
+  fs.rmSync(path.join(dir, 'ui/pages/Gone.lynpa'));
+  const r = await run(['check', dir]);
+  check(r.code === 0, 'and is compiled again', r.out);
+  same(Object.keys(own).filter(f => !fs.existsSync(path.join(dir, f)) || text(path.join(dir, f)) !== 'mine'), [], 'everything of the app is still there');
+  check(unit && !fs.existsSync(path.join(dir, 'gen', unit)), 'the unit of a page that is gone is not', unit);
+  check(Object.keys(made).filter(f => fs.existsSync(path.join(dir, f))).length < 6, 'nor are all of the old programs');
+}
+
 // ---- Both endings side by side ----
 {
   const dir = app('both', {
