@@ -200,16 +200,13 @@ var
   S: AnsiString;
   N: Int64;
   F: Double;
-  FS: TFormatSettings;
 begin
   S := Trim(Text);
   if (Length(S) >= 2) and (S[1] = '''') and (S[Length(S)] = '''') then S := StringReplace(Copy(S, 2, Length(S) - 2), '''''', '''', [rfReplaceAll]);
   if Text = '' then Exit(LynNull);
-  FS := DefaultFormatSettings;
-  FS.DecimalSeparator := '.';
   if Kind = 'bool' then Exit(LynBool(SameText(S, 'true') or (S = '1')));
   if (Kind = 'int') and TryStrToInt64(S, N) then Exit(LynInt(N));
-  if (Kind = 'float') and TryStrToFloat(S, F, FS) then Exit(LynFloat(F));
+  if (Kind = 'float') and LynTryStrToFloat(S, F) then Exit(LynFloat(F));
   if Kind = 'mixed' then
     if SameText(S, 'LynNull') or SameText(S, 'null') then Exit(LynNull);
   Result := LynStr(S);

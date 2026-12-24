@@ -1494,7 +1494,7 @@ begin
       if AnsiIndexStr(Names[High(Names)], ['required', 'nullable', 'string', 'email', 'min', 'max', 'int', 'integer', 'numeric', 'bool', 'boolean', 'array', 'in', 'url', 'date', 'regex']) < 0 then
         raise Exception.Create('LynValidate has no rule ' + Names[High(Names)]);
       if (Names[High(Names)] = 'min') or (Names[High(Names)] = 'max') then
-        if not TryStrToFloat(Trim(Args[High(Args)]), Limit, FS) then raise Exception.Create(Names[High(Names)] + ' needs a number');
+        if not LynTryStrToFloat(Trim(Args[High(Args)]), Limit) then raise Exception.Create(Names[High(Names)] + ' needs a number');
     end;
     if Val.Kind in [lvArr, lvObj] then S := '' else S := Trim(Val.AsStr(''));
     if Val.IsNull or ((S = '') and not (Val.Kind in [lvArr, lvObj, lvBool])) or ((Val.Kind = lvArr) and (Val.Len = 0) and HasRule('required')) then
@@ -1515,7 +1515,7 @@ begin
     end;
     if IsNum then
     begin
-      Good := TryStrToFloat(S, Num, FS) and (Length(S) <= 40) and not IsNan(Num) and not IsInfinite(Num);
+      Good := LynTryStrToFloat(S, Num) and (Length(S) <= 40) and not IsNan(Num) and not IsInfinite(Num);
       for K := 1 to Length(S) do
         if not (S[K] in ['0'..'9', '+', '-', '.', 'e', 'E']) then Good := False;
       if HasRule('numeric') then

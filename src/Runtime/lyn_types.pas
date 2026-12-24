@@ -194,6 +194,8 @@ const
 function LynFloatToStr(F: Double): AnsiString;
 { Reads a decimal number and nothing else: no '$ff', no '0x10', no text after it }
 function LynTryStrToNum(const S: AnsiString; out F: Double; out N: Int64; out IsInt: Boolean): Boolean;
+{ TryStrToFloat, but one that is too large is no number on every system (FPC raises EOverflow for it on Linux) }
+function LynTryStrToFloat(const S: AnsiString; out F: Double): Boolean;
 { S with every byte that isn't part of valid UTF-8 replaced by U+FFFD, as browsers do }
 function LynUtf8Char(C: LongWord): AnsiString;
 function LynValidUtf8(const S: AnsiString): AnsiString;
@@ -1578,6 +1580,14 @@ begin
   if not Result then F := 0;
 end;
 
+function LynTryStrToFloat(const S: AnsiString; out F: Double): Boolean;
+var
+  N: Int64;
+  IsInt: Boolean;
+begin
+  Result := LynTryStrToNum(S, F, N, IsInt);
+end;
+
 function LynFloatToStr(F: Double): AnsiString;
 var
   Raw, Digits: AnsiString;
@@ -1853,9 +1863,8 @@ end;
 
 function LynArgFloat(const V: TLynVal; const Name: AnsiString): Double;
 var
-  I: SizeInt;
-  S: AnsiString;
-  Code: Integer;
+  N: Int64;
+  IsInt: Boolean;
 begin
   Result := 0;
   case V.Kind of
@@ -1863,13 +1872,7 @@ begin
     lvInt: Result := V.IVal;
     lvFloat: Result := V.FVal;
     lvStr:
-      begin
-        S := Trim(V.SVal);
-        Code := Ord(S = '');
-        for I := 1 to Length(S) do if not (S[I] in ['0'..'9', '.', '-', '+', 'e', 'E']) then Code := I;
-        if Code = 0 then Val(S, Result, Code);
-        if (Code <> 0) or (Abs(Result) > 1e300) then raise ELynRpcError.Create(422, Name + ' must be a number');
-      end;
+      if not LynTryStrToNum(V.SVal, Result, N, IsInt) or (Abs(Result) > 1e300) then raise ELynRpcError.Create(422, Name + ' must be a number');
   else
     raise ELynRpcError.Create(422, Name + ' must be a number');
   end;

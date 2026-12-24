@@ -542,6 +542,7 @@ begin
   Same(Problem('{"l":"x"}', '{"l":"array"}'), '422 {"l":["l must be a list"]}', 'no list');
   Same(Problem('{"l":[1,2,3]}', '{"l":"array|max:2"}'), '422 {"l":["l must be at most 2 entries"]}', 'too long a list');
   Same(Problem('{"t":"abc"}', '{"t":"min:4"}'), '422 {"t":["t must be at least 4 characters"]}', 'too short a text');
+  Same(Problem('{"n":"1e999"}', '{"n":"numeric"}'), '422 {"n":["n must be numeric"]}', 'one that is too large is none');
   Same(Problem('{"n":"x"}', '{"n":"numeric"}'), '422 {"n":["n must be numeric"]}', 'no number');
   for S in TStringArray.Create('javascript:alert(1)', 'http://', 'https://a b', 'ftp://example.com', 'https:///x', 'http://"x') do
     Check(Pos('422', Problem(LynObj([LynStr('u'), LynStr(S)]).ToJson, '{"u":"url"}')) = 1, 'no web address: ' + S);
