@@ -214,6 +214,23 @@ const db = path.join(site, 'database/app.sqlite');
   check(/scheduled/.test((await sqlite(db, 'select text from notes')).out), 'lynpa schedule:run', r.out);
   r = await run(['list', site]);
   check(/ask_for/.test(r.out) && /Index/.test(r.out), 'lynpa list', r.out);
+  // who may use what
+  const fn = (name, notes) => `${notes}\nfunction ${name}: TLynVal;\nbegin\n  Result := LynStr('x');\nend;\n`;
+  const route = (name, notes) => `${notes}\nfunction ${name}(const Req: TLynRequest): TLynResponse;\nbegin\n  Result := LynResJson(LynObj([]));\nend;\n`;
+  const who = app('who', {
+    'ui/Who.lynpa': [fn('open_one', '// @Rpc\n// @Public'), fn('inside', '// @Rpc\n// @Auth'), fn('staff', "// @Rpc\n// @Auth('staff')"), fn('add', "// @Rpc\n// @Permission('items.add', 'Add', 'Shop')"),
+      fn('both', "// @Rpc\n// @Auth\n// @Permission('items.add', 'Add', 'Shop')"), fn('numbers', "// @Admin(title='Numbers')"), fn('wages', "// @Admin(title='Wages')\n// @Permission('wages.see', 'See', 'Shop')"),
+      route('feed', "// @Route('GET', '/feed')\n// @Auth"), route('all_of_it', "// @Route('POST', '/all')")].join('\n'),
+    'ui/pages/Index.lynpa': view('Index', '', '  Result := <h1>Hello</h1>;', "// @Page('/')"),
+    'ui/pages/Secret.lynpa': view('Secret', '', '  Result := <h1>Hello</h1>;', "// @Page('/secret')\n// @Permission('items.see', 'See', 'Shop')"),
+  });
+  r = await run(['list', who]);
+  const list = JSON.parse((await run(['list', who, '--json'])).out);
+  for (const [name, may] of [['Index', 'everybody'], ['Secret', 'permission items.see'], ['open_one', 'everybody'], ['inside', 'signed in'], ['staff', 'role staff'], ['add', 'permission items.add'], ['both', 'signed in, permission items.add'],
+    ['numbers', 'Lyn Admin'], ['wages', 'Lyn Admin, permission wages.see'], ['feed', 'signed in'], ['all_of_it', 'everybody']]) {
+    check(new RegExp(` ${name} .* ${may} +\\S+$`, 'm').test(r.out), `lynpa list: ${name} is for ${may}`, r.out);
+    same(list.find(x => x.name === name)?.access, may, `and with --json (${name})`);
+  }
 }
 {
   const r = await run(['build', site]);
