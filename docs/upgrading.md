@@ -8,6 +8,12 @@ lynpa check my-app
 
 The program in `dist/` has its own copy of Lyn: build it again. Before 1.0 a version may change how something is written; this page says what and how.
 
+## 0.2.1
+
+- **Security: a server function that a handler names without brackets** (`onClick={procedure begin role := my_role; end}`) was called while the page was made,
+  and what it gave stood in the page, whatever its guard says. Now the click calls it, as with `my_role()`, and the guard answers. A procedure without
+  brackets works too. If you have such a handler, take this version; what the function gave was in the page's source for everybody who could open the page.
+
 ## 0.2.0
 
 - **What `lynpa build` made is in production** when neither `APP_ENV` nor `LYN_ENV` is set, and doesn't start without an `APP_KEY`. It was in development mode before, with Lyn Studio and the details of errors. `APP_ENV=development` gives that again.

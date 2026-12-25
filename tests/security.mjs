@@ -392,4 +392,52 @@ if (LAN) {
   await s.stop();
 } else console.log('  this computer has no address in a network: requests from there are LEFT OUT');
 
+// ---- A server function named in a handler without brackets is called by the click, not while the page is made ----
+{
+  const by = await serve(app('by-name', { 'ui/pages/Index.lynpa': `var
+  Asked: Integer = 0;
+
+// @Rpc
+// @Auth('admin')
+function secret_of_admins: AnsiString;
+begin
+  Result := 'SECRET-OF-ADMINS';
+end;
+
+// @Rpc
+// @Public
+function how_often: Integer;
+begin
+  Inc(Asked);
+  Result := Asked;
+end;
+
+// @Rpc
+// @Public
+procedure once_more;
+begin
+  Inc(Asked, 100);
+end;
+
+${view('Index', 'told, n, how_many: TLynVal;', `  told := state('');
+  n := state(0);
+  how_many := LynInt(7);
+  Result := (<main><p>{told}|{n}</p>
+    <button id="a" onClick={procedure begin told := secret_of_admins; end}>a</button>
+    <button id="b" onClick={procedure begin told := 'it is ' + secret_of_admins; end}>b</button>
+    <button id="c" onClick={procedure begin if how_often > 0 then n := how_often; end}>c</button>
+    <button id="d" onClick={procedure begin once_more; n := how_often; end}>d</button>
+    <button id="e" onClick={procedure begin n := how_many; end}>e</button></main>);`, "// @Page('/')")}` }));
+  check(!(await ask(by, '/')).text.includes('SECRET'), 'what a guarded function gives isn\'t in the page');
+  const p = await open(by, '/');
+  const n = async (id) => { await p.click(id); return p.text('p'); };
+  same(await n('#c'), '|2', 'the click calls it, each time it is named');
+  same(await n('#d'), '|103', 'a procedure too');
+  same(await n('#e'), '|7', 'a variable of the page is still a value of the page');
+  await p.click('#a');
+  await p.click('#b');
+  same(await p.text('p'), '|7', 'and a stranger is told nothing by the guarded one');
+  await by.stop();
+}
+
 done('security');

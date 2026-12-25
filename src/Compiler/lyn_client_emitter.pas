@@ -765,6 +765,10 @@ begin
   if S.Jsx or S.Handler or ReadsState(S) then Exit(False);
   for I := 0 to High(S.Names) do
     if (SameName(BROWSER_ROOTS, S.Names[I]) <> '') and (D.Body <> nil) and (D.Body.VarType(S.Names[I]) = '') and FHandler then Exit(False);
+  // Pascal calls a function without brackets too. In a handler that is a call by the click: its result isn't put into the page
+  if FHandler then
+    for I := 0 to High(S.Names) do
+      if (P.Find(S.Names[I]) <> nil) and ((D.Body = nil) or (D.Body.VarType(S.Names[I]) = '')) then Exit(False);
   for I := 0 to High(S.Calls) do
   begin
     if InList(ONLY_BROWSER, S.Calls[I]) and (P.Find(S.Calls[I]) = nil) then Exit(False);
