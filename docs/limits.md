@@ -1,6 +1,6 @@
 # Limits
 
-Lyn Pascal is version 0.2.1 and **incubating: early, not security-reviewed, may change**. It is tested, but few have used it. This page says what isn't there, and what behaves in a way you might not expect.
+Lyn Pascal is version 0.2.2 and **incubating: early, not security-reviewed, may change**. It is tested, but few have used it. This page says what isn't there, and what behaves in a way you might not expect.
 
 ## Not there yet
 
@@ -52,6 +52,8 @@ It is built and tested on macOS (Apple silicon) with Free Pascal 3.2.4 and on Li
 - A list has numbers from 0, a map has names: `list['name'] := x` is an error, not a change from one to the other. Null becomes a list with `Push` and a map with `v['name'] := x`.
 - `null` or a missing argument is `0`, `''` or `False` for a function that declares one of these types. Use `TLynVal` to tell them apart.
 - Range and overflow checks are on. Code that counts on numbers going over the edge, such as a hash, needs `Int64` and `and $FFFFFFFF`.
+- In your own units (`.pas`), give `TLynVal` and other records with texts or lists as `const`: on ARM64, Free Pascal can free one that is given by value while it is in use. `lynpa check` names the places. In `.lynpa` files Lyn takes care of it, except for a function whose address is taken (`Pick := @Row`).
+- A value may be nested 500 deep where it is written as JSON, copied or shown; one that contains itself is an error there.
 - In an address, `%2F` and backslashes are refused.
 
 ## Errors

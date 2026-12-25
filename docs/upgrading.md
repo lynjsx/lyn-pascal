@@ -8,6 +8,11 @@ lynpa check my-app
 
 The program in `dist/` has its own copy of Lyn: build it again. Before 1.0 a version may change how something is written; this page says what and how.
 
+## 0.2.2
+
+- **On ARM64 (Apple silicon, ARM servers) a value given by value could be freed while it was in use.** With `function Row(Owner, Parts: TLynVal)`, `Row(LynNull, LynArr)` gave a list that contains itself, or a crash: Free Pascal copies a large record without counting what it refers to. Lyn now writes such parameters in `.lynpa` files so that it can't happen; nothing to change there. In your own units (`.pas`) write `const`: `function Row(const Owner, Parts: TLynVal)`. `lynpa check` names the places. A function whose address you take (`Pick := @Row`) keeps the header you wrote, because it has to match its type: write `const` in both, the check names these too.
+- **A value that contains itself** (`List.Push(List)`), or is nested more than 500 deep, is an error where it is written as JSON, copied or shown. The program ended before.
+
 ## 0.2.1
 
 - **Security: a server function that a handler names without brackets** (`onClick={procedure begin role := my_role; end}`) was called while the page was made,

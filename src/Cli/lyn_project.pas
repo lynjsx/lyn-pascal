@@ -6,7 +6,7 @@ interface
 
 uses
   SysUtils, Classes, StrUtils, DateUtils, process, BaseUnix, Unix,
-  lyn_types, lyn_crypto, lyn_config, lyn_where, lyn_jsx_parser, lyn_client_emitter, lyn_file_compiler, lyn_graph, lyn_runtime, lyn_db;
+  lyn_types, lyn_crypto, lyn_config, lyn_where, lyn_jsx_parser, lyn_client_emitter, lyn_file_compiler, lyn_value_params, lyn_graph, lyn_runtime, lyn_db;
 
 type
   TLynCheckResult = record
@@ -32,6 +32,8 @@ function LynServeProject(const RootDir, Host: AnsiString; Port: Word; DevMode: B
 { Runs a command of the app itself, with its functions and tables: migrate, queue:work, schedule:run }
 function LynRunInApp(const RootDir: AnsiString; const Args: array of AnsiString): Integer;
 procedure LynPrintErrors(const Chk: TLynCheckResult);
+{ What compiles and may go wrong when it runs: in the app's own units (.pas), and where Lyn has to leave a header as it is }
+procedure LynPrintNotes(const RootDir: AnsiString; const Chk: TLynCheckResult);
 procedure LynListProject(const RootDir: AnsiString; AsJson: Boolean = False);
 { Preset: default, minimal, api or saas. Ext: lynpa or lpas. The folder has to be empty or new }
 procedure LynScaffoldNewProject(const TargetDir, Preset, Ext: AnsiString);
@@ -335,6 +337,17 @@ end;
 
 var
   GCompiling: cint = -1;
+
+{ The app's own units may take the address of a function of a .lynpa file, and declare records that one is given }
+procedure LookAtUnits(Project: TLynProject; const Root: AnsiString);
+var
+  Files: TStringArray;
+  I: SizeInt;
+begin
+  Files := LynDiscoverFiles(Root, '.pas');
+  for I := 0 to High(Files) do
+    if Pos('/.lyn-cache/', Files[I]) = 0 then Project.Params.Look(LynReadFileText(Files[I]), True);
+end;
 
 function CheckProject(const RootDir: AnsiString; CompileNative: Boolean; const BuildTo: AnsiString): TLynCheckResult;
 var
@@ -645,6 +658,7 @@ begin
       except
         on E: Exception do AddError(E, Files[I]);
       end;
+    LookAtUnits(Project, AbsRoot);
     if Result.Errors.Len = 0 then
     begin
       for I := 0 to High(Files) do
@@ -1052,6 +1066,47 @@ begin
     WriteLn(StdErr, Chk.Errors.At[I].GetStr('file'), ':', Chk.Errors.At[I].GetInt('line'), ': [', Chk.Errors.At[I].GetStr('code'), '] ', Chk.Errors.At[I].GetStr('message'));
 end;
 
+procedure LynPrintNotes(const RootDir: AnsiString; const Chk: TLynCheckResult);
+var
+  Files, Said: TStringArray;
+  Found: TLynValueParamArray;
+  Text, Line, Name: AnsiString;
+  I, J, K, N: SizeInt;
+  Known: Boolean;
+begin
+  for I := 0 to High(Chk.Compiled) do
+  begin
+    Found := Chk.Compiled[I].ByValue;
+    for J := 0 to High(Found) do
+      WriteLn(StdErr, Chk.Compiled[I].SourceFile + ':' + IntToStr(Found[J].At) + ': note: write const ' + Found[J].Name + ': ' + Found[J].TypeName + ' in ' + Found[J].Routine +
+        '() wherever its header stands, and in the function type it is used for. On ARM64, Free Pascal can free a record that is given by value while it is in use (docs/upgrading.md)');
+  end;
+  Text := ExcludeTrailingPathDelimiter(ExpandFileName(RootDir));
+  if not DirectoryExists(Text) then Text := ExtractFileDir(Text);
+  Files := LynDiscoverFiles(Text, '.pas');
+  for I := 0 to High(Files) do
+  begin
+    if Pos('/.lyn-cache/', Files[I]) > 0 then Continue;
+    Text := LynReadFileText(Files[I]);
+    Found := LynFindValueParams(Text);
+    Said := nil;
+    for J := 0 to High(Found) do
+    begin
+      // (once for the interface and the body)
+      Name := LowerCase(Found[J].Routine + ' ' + Found[J].Name);
+      Known := False;
+      for K := 0 to High(Said) do Known := Known or (Said[K] = Name);
+      if Known then Continue;
+      Insert([Name], Said, 0);
+      N := 1;
+      for K := 1 to Found[J].At - 1 do if Text[K] = #10 then Inc(N);
+      Line := Files[I] + ':' + IntToStr(N) + ': note: write const ' + Found[J].Name + ': ' + Found[J].TypeName + ' in ' + Found[J].Routine +
+        '(). On ARM64, Free Pascal can free a record that is given by value while it is in use (docs/upgrading.md)';
+      WriteLn(StdErr, Line);
+    end;
+  end;
+end;
+
 { Files and folders below From, without the ones whose names start with a dot and without links }
 function CopyTree(const FromDir, ToDir: AnsiString): Integer;
 var
@@ -1318,6 +1373,7 @@ begin
     LynPrintErrors(Chk);
     Exit(1);
   end;
+  LynPrintNotes(Root, Chk);
   if DevMode then Exit(RunDev(Root, RootDir, Before, Chk, Host, Port));
   Result := Become(Root, [Chk.BinaryPath, '--host', Host, '--port', IntToStr(Port)]);
 end;

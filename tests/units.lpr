@@ -9,7 +9,7 @@ uses
   {$ifdef unix}cthreads,{$endif}
   SysUtils, Classes, StrUtils, DateUtils,
   lyn_types, lyn_crypto, lyn_html, lyn_config, lyn_db, lyn_state, lyn_visitor, lyn_http, lyn_fetch, lyn_auth, lyn_batteries,
-  lyn_source_map, lyn_bdd, lyn_runtime, lyn_server, lyn_test, lyn_studio_ui, lyn_mask;
+  lyn_source_map, lyn_bdd, lyn_runtime, lyn_server, lyn_test, lyn_studio_ui, lyn_mask, lyn_value_params;
 
 const
   KEY = 'units-app-key-0123456789abcdef0123';
@@ -1119,6 +1119,101 @@ begin
   end;
 end;
 
+{ ---- a value that contains itself, and records given by value ---- }
+
+var
+  GLoop: TLynVal;
+
+procedure LoopJson; begin GLoop.ToJson; end;
+procedure LoopSafe; begin GLoop.ToSafeJson; end;
+procedure LoopClone; begin GLoop.Clone; end;
+procedure LoopNode; begin LynNodeVal(GLoop); end;
+procedure LoopText; begin GLoop.AsStr; end;
+procedure LoopSame; begin LynBool(GLoop = LynStr('x')); end;
+procedure LoopJoin; begin join(GLoop); end;
+
+procedure Loops;
+const
+  SAYS = 'This value contains itself, or is nested more than 500 deep';
+var
+  M, V: TLynVal;
+  I: Integer;
+begin
+  GLoop := LynArr([LynInt(1)]);
+  GLoop.Push(GLoop);
+  Same(Raised(@LoopJson), SAYS, 'a list in itself, as JSON');
+  Same(Raised(@LoopSafe), SAYS, 'for a page');
+  Same(Raised(@LoopClone), SAYS, 'copied');
+  Same(Raised(@LoopNode), SAYS, 'in markup');
+  Same(Raised(@LoopText), SAYS, 'as a text');
+  Same(Raised(@LoopSame), SAYS, 'compared');
+  Same(Raised(@LoopJoin), SAYS, 'joined');
+  Check(GLoop.Truthy and (GLoop.Len = 2) and (GLoop.At[1].At[1].At[0] = 1), 'and it can still be read');
+  GLoop.SetIdx(1, LynNull); // (or it is never freed)
+  M := LynObj;
+  M['a'] := LynObj(['back', M]);
+  GLoop := M;
+  Same(Raised(@LoopJson), SAYS, 'a map in itself');
+  Same(Raised(@LoopClone), SAYS, 'copied');
+  M['a'] := LynNull;
+  GLoop := LynNull;
+  V := LynInt(1);
+  for I := 1 to 500 do V := LynArr([V]);
+  Same(Length(V.ToJson), 1001, '500 deep is written');
+  Same(V.Clone.ToJson, V.ToJson, 'and copied');
+  Same(V.Clone.At[0].Len, 1, 'whole');
+  GLoop := LynArr([V]);
+  Same(Raised(@LoopJson), SAYS, '501 deep is not');
+  Same(Raised(@LoopClone), SAYS, 'nor copied');
+  GLoop := LynNull;
+end;
+
+procedure ByValue;
+
+  procedure One(const Code, Want, What: AnsiString);
+  begin
+    Same(LynCopyValueParams(Code), Want, What);
+  end;
+
+var
+  H: TStringArray;
+  F: TLynValueParamArray;
+  Rules: TLynParamRules;
+begin
+  One('function F(A, B: TLynVal; N: Integer): Boolean;'#10'begin'#10'  A.Push(B);'#10'end;',
+    'function F(const lyn_v_A, lyn_v_B: TLynVal; N: Integer): Boolean; var A: TLynVal; B: TLynVal;'#10'begin A := lyn_v_A; B := lyn_v_B;'#10'  A.Push(B);'#10'end;', 'two in a group');
+  One('procedure P(const A: TLynVal; var B: TLynVal; out C: TLynVal; const L: array of TLynVal; N: TLynNode; D: TLynDb); begin end;',
+    'procedure P(const A: TLynVal; var B: TLynVal; out C: TLynVal; const L: array of TLynVal; N: TLynNode; D: TLynDb); begin end;', 'what isn''t copied stays');
+  One('function A(X: TLynVal): Integer; inline;'#10'const K = 1;'#10'  function B(Y: tlynval): Integer; begin case K of 1: begin end; end; Result := 1; end;'#10'begin Result := B(X); end;'#10'function C: Integer; begin end;',
+    'function A(const lyn_v_X: TLynVal): Integer; inline; var X: TLynVal;'#10'const K = 1;'#10'  function B(const lyn_v_Y: tlynval): Integer; var Y: tlynval; begin Y := lyn_v_Y; case K of 1: begin end; end; Result := 1; end;'#10'begin X := lyn_v_X; Result := B(X); end;'#10'function C: Integer; begin end;',
+    'a function in a function');
+  One('{ function F(A: TLynVal); }'#10'// function F(A: TLynVal);'#10'procedure P; begin X := ''function F(A: TLynVal); begin end;''; end;',
+    '{ function F(A: TLynVal); }'#10'// function F(A: TLynVal);'#10'procedure P; begin X := ''function F(A: TLynVal); begin end;''; end;', 'texts and comments');
+  One('type TF = function(A: TLynVal): Integer; TR = record S: string; procedure M(A: TLynVal); end;'#10'procedure P(R: TR; G: TF); begin end;',
+    'type TF = function(A: TLynVal): Integer; TR = record S: string; procedure M(A: TLynVal); end;'#10'procedure P(const lyn_v_R: TR; G: TF); var R: TR; begin R := lyn_v_R; end;', 'a record of the file, and types of functions');
+  One('procedure P(A: TLynVal); forward;'#10'procedure P(A: TLynVal); begin end;', 'procedure P(A: TLynVal); forward;'#10'procedure P(A: TLynVal); begin end;', 'a header that stands twice');
+  One('procedure P(A: TLynVal); external ''c'';', 'procedure P(A: TLynVal); external ''c'';', 'a function of C');
+  One('procedure P(A: TLynVal); begin end;'#10'procedure Q(A: TLynVal); begin G := @P; H := @u.R; end;'#10'procedure R(A: TLynVal); begin end;',
+    'procedure P(A: TLynVal); begin end;'#10'procedure Q(const lyn_v_A: TLynVal); var A: TLynVal; begin A := lyn_v_A; G := @P; H := @u.R; end;'#10'procedure R(A: TLynVal); begin end;', 'one whose address is taken');
+  Rules := TLynParamRules.Create;
+  Rules.Look('x := @P; { @Q } y := ''@Q''; me@q.example;', False);
+  Rules.Look('type TS = record end; TT = packed record end;', True);
+  Rules.Look('type TU = record end;', False);
+  Same(Rules.Addressed.CommaText + ' ' + Rules.Records.CommaText, 'p ts,tt', 'what the other files say');
+  Same(LynCopyValueParams('procedure P(A: TLynVal); begin end; procedure Q(A: TS); begin end;', Rules),
+    'procedure P(A: TLynVal); begin end; procedure Q(const lyn_v_A: TS); var A: TS; begin A := lyn_v_A; end;', 'an address taken in another file, and its record');
+  F := LynLeftValueParams('procedure P(A: TLynVal); begin end; procedure Q(A: TS); begin end;', Rules);
+  Check((Length(F) = 1) and (F[0].Routine = 'P'), 'the one left as it is', IntToStr(Length(F)));
+  Rules.Free;
+  SetLength(H, 2);
+  H[0] := 'function F(A: TLynVal): Integer;';
+  H[1] := 'procedure P(R: TR);';
+  LynCopyValueHeaders(H, 'type TR = record end;');
+  Same(H[0] + H[1], 'function F(const lyn_v_A: TLynVal): Integer;procedure P(const lyn_v_R: TR);', 'headers alone');
+  F := LynFindValueParams('unit u;'#10'interface'#10'procedure P(A: TLynVal);'#10'implementation'#10'procedure P(A: TLynVal);'#10'begin'#10'end;'#10'procedure TX.M(const B: TLynVal; C: TLynVal); begin end;'#10'end.');
+  Check((Length(F) = 3) and (F[0].Name = 'A') and (F[0].Routine = 'P') and (F[2].Name = 'C'), 'those of a unit', IntToStr(Length(F)));
+end;
+
 procedure Run(const Name: AnsiString; P: TPart);
 begin
   GPart := Name;
@@ -1159,6 +1254,8 @@ begin
   Run('transactions', @Within);
   Run('roles', @Roles);
   Run('components from GitHub', @RemoteUi);
+  Run('values in themselves', @Loops);
+  Run('records by value', @ByValue);
   WriteLn('units: ', GPassed, ' passed, ', GFailed, ' failed');
   if GFailed > 0 then ExitCode := 1;
 end.

@@ -74,7 +74,7 @@ type
     procedure SetByKey(const K: AnsiString; const V: TLynVal);
     procedure DeleteKey(const K: AnsiString);
     function GetPair(Idx: SizeInt): TLynPair;
-    function CloneContainer: ILynContainer;
+    function CloneContainer(Depth: Integer = 0): ILynContainer;
   end;
 
   TLynNode = record
@@ -237,6 +237,12 @@ function LynArgFloat(const V: TLynVal; const Name: AnsiString): Double;
 function LynArgStr(const V: TLynVal; const Name: AnsiString): AnsiString;
 function LynArgBool(const V: TLynVal; const Name: AnsiString): Boolean;
 
+const
+  { How deep a value may be nested where it is written, copied or shown }
+  LYN_VALUE_MAX_DEPTH = 500;
+{ For whatever walks through a value: one that contains itself (L.Push(L)) has no end. An error instead of a server that dies }
+procedure LynCheckDepth(Depth: Integer);
+
 function LynTruthy(const V: TLynVal): Boolean; overload;
 function LynTruthy(B: Boolean): Boolean; overload;
 function LynTruthy(N: Int64): Boolean; overload;
@@ -291,6 +297,19 @@ var
   // Other keys collide in every process: nobody can prepare a request whose keys all do
   GHashSeed: SizeUInt;
 
+procedure LynCheckDepth(Depth: Integer);
+begin
+  if Depth > LYN_VALUE_MAX_DEPTH then
+    raise Exception.CreateFmt('This value contains itself, or is nested more than %d deep', [LYN_VALUE_MAX_DEPTH]);
+end;
+
+function CloneAt(const V: TLynVal; Depth: Integer): TLynVal;
+begin
+  LynCheckDepth(Depth);
+  Result := V;
+  if V.Ref <> nil then Result.Ref := V.Ref.CloneContainer(Depth);
+end;
+
 type
   TLynContainer = class(TInterfacedObject, ILynContainer)
   private
@@ -314,7 +333,7 @@ type
     procedure SetByKey(const K: AnsiString; const V: TLynVal);
     procedure DeleteKey(const K: AnsiString);
     function GetPair(Idx: SizeInt): TLynPair;
-    function CloneContainer: ILynContainer;
+    function CloneContainer(Depth: Integer = 0): ILynContainer;
   end;
 
 constructor TLynContainer.Create(AIsObj: Boolean);
@@ -481,7 +500,7 @@ begin
     Result := Default(TLynPair);
 end;
 
-function TLynContainer.CloneContainer: ILynContainer;
+function TLynContainer.CloneContainer(Depth: Integer): ILynContainer;
 var
   C: TLynContainer;
   I: SizeInt;
@@ -494,7 +513,7 @@ begin
     for I := 0 to FPairLen - 1 do
     begin
       C.FPairs[I].Key := FPairs[I].Key;
-      C.FPairs[I].Val := FPairs[I].Val.Clone;
+      C.FPairs[I].Val := CloneAt(FPairs[I].Val, Depth + 1);
     end;
     C.FPairLen := FPairLen;
     C.RebuildIndex;
@@ -502,7 +521,7 @@ begin
   else
   begin
     SetLength(C.FArr, FArrLen);
-    for I := 0 to FArrLen - 1 do C.FArr[I] := FArr[I].Clone;
+    for I := 0 to FArrLen - 1 do C.FArr[I] := CloneAt(FArr[I], Depth + 1);
     C.FArrLen := FArrLen;
   end;
 end;
@@ -1094,11 +1113,12 @@ begin
   Result.Html := LynEscapeHtml(S);
 end;
 
-function LynNodeVal(const V: TLynVal): TLynNode;
+function NodeAt(const V: TLynVal; Depth: Integer): TLynNode;
 var
   I: SizeInt;
   SB: TStringBuilder;
 begin
+  LynCheckDepth(Depth);
   case V.Kind of
     lvNull: Result.Html := '';
     lvBool: Result.Html := ''; // React/Lyn boolean children render empty unless stringified
@@ -1108,7 +1128,7 @@ begin
         SB := TStringBuilder.Create;
         try
           for I := 0 to V.Len - 1 do
-            SB.Append(LynNodeVal(V.At[I]).Html);
+            SB.Append(NodeAt(V.At[I], Depth + 1).Html);
           Result.Html := SB.ToString;
         finally
           SB.Free;
@@ -1118,6 +1138,8 @@ begin
     Result.Html := LynEscapeHtml(V.AsStr);
   end;
 end;
+
+function LynNodeVal(const V: TLynVal): TLynNode; begin Result := NodeAt(V, 0); end;
 
 operator := (const S: AnsiString): TLynNode;
 begin
@@ -1236,11 +1258,12 @@ begin
   end;
 end;
 
-procedure AppendJsonVal(SB: TStringBuilder; const V: TLynVal; SafeHtml: Boolean);
+procedure AppendJsonVal(SB: TStringBuilder; const V: TLynVal; SafeHtml: Boolean; Depth: Integer = 0);
 var
   I: SizeInt;
   P: TLynPair;
 begin
+  LynCheckDepth(Depth);
   case V.Kind of
     lvNull: SB.Append('null');
     lvBool: if V.BVal then SB.Append('true') else SB.Append('false');
@@ -1260,7 +1283,7 @@ begin
           for I := 0 to V.Ref.Count - 1 do
           begin
             if I > 0 then SB.Append(',');
-            AppendJsonVal(SB, V.Ref.GetItem(I), SafeHtml);
+            AppendJsonVal(SB, V.Ref.GetItem(I), SafeHtml, Depth + 1);
           end;
         SB.Append(']');
       end;
@@ -1274,7 +1297,7 @@ begin
             P := V.Ref.GetPair(I);
             SB.Append(LynJsonEscapeStr(P.Key, SafeHtml));
             SB.Append(':');
-            AppendJsonVal(SB, P.Val, SafeHtml);
+            AppendJsonVal(SB, P.Val, SafeHtml, Depth + 1);
           end;
         SB.Append('}');
       end;

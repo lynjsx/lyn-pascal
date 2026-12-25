@@ -129,6 +129,48 @@ end;
     <button id="set" onClick={procedure begin m['b'] := 2; list[0] := 5; end}>s</button>
     <button id="del" onClick={procedure begin m.Del('a'); end}>d</button></main>);`, "// @Page('/place')"),
 
+  // ---- Records given by value: Free Pascal on ARM64 freed the first while it made the second ----
+  'ui/pages/ByValue.lynpa': `
+function item(name: AnsiString; open: Boolean; owner, parts: TLynVal): TLynVal;
+begin
+  Result := LynObj([LynStr('name'), LynStr(name), LynStr('open'), LynBool(open), LynStr('owner'), owner, LynStr('parts'), parts]);
+end;
+
+function added(list, more: TLynVal): TLynVal;
+
+  function both(x, y: TLynVal): TLynVal;
+  begin
+    Result := LynArr([x, y]);
+  end;
+
+begin
+  if list.IsNull then list := LynArr;
+  Result := both(both(list, LynNull), both(LynArr, more));
+end;
+
+// @Component
+function Picker(props: TLynVal): TLynNode;
+var
+  n: TLynVal;
+begin
+  n := state(3);
+  Result := (<p><button class="one" onClick={() => props['onPick'](1)}>1</button><button class="none" onClick={() => props['onPick']()}>0</button>
+    <button class="two" onClick={procedure begin if n = 3 then begin props['onPick']('two'); end; end}>2</button><button class="n" onClick={() => props['onPick'](n)}>{n}</button></p>);
+end;
+
+// @Page('/by-value')
+function ByValue(props: TLynVal): TLynNode;
+var
+  got, kept: TLynVal;
+begin
+  got := state('');
+  kept := LynNull;
+  Result := (<main><Picker onPick={(v) => begin got := json_encode(v); end} /><b>{got}</b>
+    <pre>{LynArr([item('a', True, LynNull, LynArr), item('b', False, item('c', True, LynNull, LynArr), LynArr([item('d', False, LynNull, LynArr)]))]).ToJson}</pre>
+    <pre>{added(LynNull, LynArr([LynInt(1)])).ToJson}{added(kept, LynArr).ToJson}{kept.ToJson}</pre></main>);
+end;
+`,
+
   // ---- Values in markup that only the server works out ----
   'ui/pages/Served.lynpa': `
 function Money(cents: Int64; const sign: AnsiString): AnsiString;
@@ -194,6 +236,13 @@ for (const [id, items, map] of [['push', '1,2', '{"a":1}'], ['set', '5,2', '{"a"
   same([g.text('b'), g.text('i')], [items, map], `what is changed where it is, is drawn again: ${id}`);
 }
 g.close();
+
+const v = await open(s, '/by-value');
+same(v.all('pre').map(e => e.textContent), ['[{"name":"a","open":true,"owner":null,"parts":[]},{"name":"b","open":false,"owner":{"name":"c","open":true,"owner":null,"parts":[]},"parts":[{"name":"d","open":false,"owner":null,"parts":[]}]}]',
+  '[[[],null],[[],[1]]][[[],null],[[],[]]]null'], 'values given by value, made by functions');
+for (const [button, wants] of [['one', '1'], ['none', 'null'], ['two', '"two"'], ['n', '3']]) { await v.click(`.${button}`); same(v.find('b').textContent, wants, `a handler from the props, called with ${wants}`); }
+same(v.errors, [], 'no errors in the browser');
+v.close();
 
 const k = await open(s, '/kept');
 const inside = i => { const e = k.all('.box')[i].querySelector('.in'); return e && [...e.querySelectorAll('em, span, b')].map(x => x.textContent); };
