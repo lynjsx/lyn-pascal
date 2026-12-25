@@ -18,7 +18,7 @@ unit lyn_client_emitter;
 interface
 
 uses
-  SysUtils, Classes, contnrs, StrUtils, lyn_types, lyn_jsx_parser, lyn_script, lyn_bdd, lyn_source_map;
+  SysUtils, Classes, contnrs, StrUtils, lyn_types, lyn_jsx_parser, lyn_script, lyn_bdd, lyn_source_map, lyn_value_params;
 
 type
   TBooleanArray = array of Boolean;
@@ -69,6 +69,7 @@ type
     FItems: TFPObjectList;
     FByName: TFPHashObjectList;
   public
+    Params: TLynParamRules;
     constructor Create;
     destructor Destroy; override;
     procedure AddSource(const Source, FileName: AnsiString; const Decls: TLynDeclArray);
@@ -407,10 +408,12 @@ begin
   inherited Create;
   FItems := TFPObjectList.Create(True);
   FByName := TFPHashObjectList.Create(False);
+  Params := TLynParamRules.Create;
 end;
 
 destructor TLynProject.Destroy;
 begin
+  Params.Free;
   FByName.Free;
   FItems.Free;
   inherited Destroy;
@@ -421,6 +424,7 @@ var
   I: SizeInt;
   D: TProjDecl;
 begin
+  Params.Look(Source, False);
   for I := 0 to High(Decls) do
   begin
     D := TProjDecl.Create;
@@ -672,7 +676,9 @@ begin
         LynAddTo(S.Calls, LowerCase(A.Kids[0].Op));
         for I := 1 to High(A.Kids) do Scan(A.Kids[I], S);
         Exit;
-      end;
+      end
+      else if (A.Kids[0].Kind = akIndex) and A.Kids[0].Kids[0].IsName('props') and (A.Kids[0].Kids[1].Kind = akStr) and IsHandlerName(A.Kids[0].Kids[1].Op) then
+        S.Handler := True; // props['onPick'](1): nothing that the server could work out before the click
     akFor, akForIn: LynAddTo(S.Names, LowerCase(A.Names[0]));
   end;
   for I := 0 to High(A.Kids) do Scan(A.Kids[I], S);

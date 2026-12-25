@@ -331,6 +331,7 @@ begin
       LynPrintErrors(Chk);
       Halt(1);
     end;
+    LynPrintNotes(AppDir(0), Chk);
     WriteLn('Checked ', Chk.FileCount, ' source files: 0 problems.');
   end
   else if (Cmd = 'list') or (Cmd = 'routes') then

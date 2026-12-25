@@ -5,7 +5,7 @@ unit lyn_file_compiler;
 interface
 
 uses
-  SysUtils, Classes, StrUtils, Math, lyn_types, lyn_jsx_parser, lyn_script, lyn_client_emitter;
+  SysUtils, Classes, StrUtils, Math, lyn_types, lyn_jsx_parser, lyn_script, lyn_client_emitter, lyn_value_params;
 
 type
   TLynCompiledComponent = record
@@ -53,6 +53,7 @@ type
     Components: TLynCompiledComponentArray;
     Permissions: TStringArray;
     Needs: TLynNeeds;         // of all its components
+    ByValue: TLynValueParamArray; // what lyn_value_params left as it is; At: the line in the file
   end;
 
 function LynSanitizeUnitName(const FilePath: AnsiString): AnsiString;
@@ -160,6 +161,7 @@ var
   Comp: TLynCompiledComponent;
   D: TProjDecl;
   Args, UsesLine, Name, Own: AnsiString;
+  Headers: TStringArray;
   PasSB, IntfSB, WrapSB: TStringBuilder;
   IsProps, Primary: Boolean;
   Counted: SizeInt = 1;
@@ -343,9 +345,13 @@ begin
     end;
     Put(Copy(Source, Cursor, Length(Source) - Cursor + 1), LineAt(Cursor), False);
 
+    Headers := nil;
+    SetLength(Headers, Length(Decls));
+    for I := 0 to High(Decls) do Headers[I] := Decls[I].HeaderText;
+    LynCopyValueHeaders(Headers, PasSB.ToString, P.Params);
     for I := 0 to High(Decls) do
     begin
-      IntfSB.Append(Decls[I].HeaderText + #10);
+      IntfSB.Append(Headers[I] + #10);
       IsProps := (Length(Decls[I].Params) = 1) and SameText(Decls[I].Params[0].TypeName, 'TLynVal') and SameText(Decls[I].Params[0].Name, 'props');
       if Decls[I].Kind in [dkPage, dkLayout, dkNotFound, dkComponent] then Own := '__lyn_render_'
       else if Decls[I].Kind = dkRpc then Own := '__lyn_rpc_'
@@ -402,6 +408,14 @@ begin
     for I := 0 to High(Lines) do Result.LineMap[K + 1 + I] := Lines[I];
     Code := PasSB.ToString;
     LynTakeUses(Code, FileName);
+    Result.ByValue := LynLeftValueParams(Code, P.Params);
+    for I := 0 to High(Result.ByValue) do
+    begin
+      K := 0;
+      for J := 1 to Result.ByValue[I].At - 1 do if Code[J] = #10 then Inc(K);
+      if K <= High(Lines) then Result.ByValue[I].At := Lines[K] else Result.ByValue[I].At := 1;
+    end;
+    Code := LynCopyValueParams(Code, P.Params);
     Result.PascalCode := Name + Code + #10 +
       WrapSB.ToString +
       'end.' + #10;

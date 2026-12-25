@@ -8,7 +8,7 @@ uses
   SysUtils, Classes, StrUtils, lyn_types, lyn_crypto;
 
 const
-  LYN_VERSION = '0.2.1';
+  LYN_VERSION = '0.2.2';
 
 type
   TLynConfig = record

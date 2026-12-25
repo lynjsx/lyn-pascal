@@ -130,6 +130,32 @@ const scheduler = run(['schedule:work', ticking], { stopWhen: () => fs.existsSyn
   check(none.code !== 0 && /Not a command: nonsense/.test(none.out), 'a command that isn\'t one', none.out.slice(0, 300));
 }
 
+// ---- Functions passed on by their address keep the header that their type says; a record of the app's own unit is copied like Lyn's ----
+{
+  const dir = app('addresses', {
+    'app/kinds.pas': `unit kinds;\n{$mode objfpc}{$H+}\ninterface\nuses lyn_types;\ntype\n  TPick = function(V: TLynVal): Boolean;\n  TOne = record\n    Name: AnsiString;\n    List: TLynVal;\n  end;
+function Count(const List: TLynVal; Pick: TPick): Integer;\nfunction Loose(V: TLynVal): Integer;\nimplementation\nfunction Count(const List: TLynVal; Pick: TPick): Integer;\nvar I: Integer;\nbegin
+  Result := 0;\n  for I := 0 to List.Len - 1 do if Pick(List.At[I]) then Inc(Result);\nend;\nfunction Loose(V: TLynVal): Integer;\nbegin\n  Result := V.Len;\nend;\nend.\n`,
+    'app/more.pas': `unit more;\n{$mode objfpc}{$H+}\ninterface\nuses lyn_types;\nfunction Small(const List: TLynVal): Integer;\nimplementation\nuses kinds, parts;\nfunction Small(const List: TLynVal): Integer;\nbegin\n  Result := Count(List, @parts.IsSmall);\nend;\nend.\n`,
+    'ui/lib/parts.lynpa': `// @Unit('parts')\nuses kinds;\n\nfunction IsBig(V: TLynVal): Boolean;\nbegin\n  V := V.Clone;\n  V.Push(1);\n  Result := V.Len > 2;\nend;\n
+function IsSmall(V: TLynVal): Boolean;\nbegin\n  Result := V.Len < 2;\nend;\n
+function Named(O: TOne; More: TLynVal): AnsiString;\nbegin\n  O.Name := O.Name + '!';\n  O.List.Push(More);\n  Result := O.Name + O.List.ToJson;\nend;\n`,
+    'ui/pages/Index.lynpa': `uses kinds, parts, more;\n\nfunction Made(Name: AnsiString): TOne;\nbegin\n  Result.Name := Name;\n  Result.List := LynArr;\nend;\n
+${view('Index', 'L: TLynVal; F: TPick; Big, Small: Integer; Names: AnsiString;', `  L := LynArr([LynArr, LynArr([LynInt(1), LynInt(2)]), LynArr([LynInt(1), LynInt(2), LynInt(3)])]);\n  F := @IsBig;\n  Big := Count(L, F);\n  Small := more.Small(L);
+  Names := Named(Made('a'), LynArr([LynInt(1)])) + Named(Made('b'), LynArr);\n  Result := (<p>{Big} {Small} {Names} {L}</p>);`, "// @Page('/')")}`,
+  });
+  const r = await run(['check', dir]);
+  check(r.code === 0 && / 0 problems/.test(r.out), 'functions passed on by their address, here and in another file', r.out.slice(0, 1500));
+  const notes = r.out.split('\n').filter(l => l.includes(': note: ')).map(l => l.slice(dir.length + 1).split('. On ARM64')[0]);
+  same(notes, ['ui/lib/parts.lynpa:4: note: write const V: TLynVal in IsBig() wherever its header stands, and in the function type it is used for',
+    'ui/lib/parts.lynpa:11: note: write const V: TLynVal in IsSmall() wherever its header stands, and in the function type it is used for',
+    'app/kinds.pas:12: note: write const V: TLynVal in Loose()'], 'the check names those that Lyn leaves as they are');
+  const s = await serve(dir);
+  const got = (await ask(s, '/')).text;
+  check(got.includes('2 1 a![[1]]b![[]] '), 'and they work', got.slice(0, 600));
+  await s.stop();
+}
+
 // ---- lynpa dev: a change, an error, an end to it ----
 {
   const page = t => view('Index', '', `  Result := (<h1>${t}</h1>);`, "// @Page('/')");
